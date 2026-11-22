@@ -31,7 +31,7 @@ SOURCES = $(EXTRA_SOURCES) \
 		  ../z486_mister_sim.sv \
 		  $(D)/system.sv \
 		  $(DZ)/z486_pkg.sv $(DZ)/ucode_rom.sv $(DZ)/microsequencer.sv $(DZ)/event_control.sv $(DZ)/hardwired_control.sv $(DZ)/data_access.sv $(DZ)/z486.sv \
-		  $(DZ)/cpu_throttle.sv $(DZ)/interrupt_controller.sv \
+		  $(DZ)/cpu_throttle.sv $(DZ)/pace486.sv $(DZ)/interrupt_controller.sv \
 		  $(DZ)/data_unit.sv $(DZ)/address_unit.sv $(DZ)/shifter.sv $(DZ)/mul_div.sv $(DZ)/decoder.sv \
 		  $(DZ)/alu.sv $(DZ)/alu_alt.sv $(DZ)/prefetch.sv $(DZ)/segmentation_unit.sv \
 		  $(DZ)/paging_unit.sv $(DZ)/paging_tlb.sv $(DZ)/paging_walker.sv \
@@ -118,6 +118,7 @@ $(OBJ_DIR)/Vz486_mister_sim: $(SOURCES) $(CPP_SOURCES) misterfs_host.h cosim_hos
 	ln -sf ../src/z486/ucode.hex .
 	ln -sf ../src/z486/pla_entry_rom.hex .
 	ln -sf ../src/z486/pla_group_entry.hex .
+	ln -sf ../src/z486/pace_rom.hex .
 	@# Verilate, list the model's state for portable snapshots, then compile.
 	$(VERILATOR) $(VERILATOR_FLAGS) $(VERILATOR_INCLUDE) $(SOURCES) $(CPP_SOURCES) $(abspath $(OBJ_DIR))/state_table.cpp
 	python3 gen_state_table.py $(OBJ_DIR) Vz486_mister_sim $(OBJ_DIR)/state_table.cpp
@@ -149,7 +150,7 @@ voodoo:
 
 clean:
 	rm -rf $(OBJ_DIR) obj_dir_trace
-	rm -f ucode.hex pla_entry_rom.hex pla_group_entry.hex waveform.fst
+	rm -f ucode.hex pla_entry_rom.hex pla_group_entry.hex pace_rom.hex waveform.fst
 
 test-cosim-irq-cs: all
 	nasm -f bin tests/cosim_irq_cs_alias.asm -o $(OBJ_DIR)/cosim_irq_cs_alias.img

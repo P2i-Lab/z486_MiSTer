@@ -149,6 +149,7 @@ localparam CONF_STR = {
 	"P2oTU,RAM Size,64MB,128MB,16MB,32MB;", // Lowercase 'o' maps T/U to status[62:61].
 	"P2-;",
 	"P2O8A,CPU Speed,Full,56 MHz,30 MHz,15 MHz,6 MHz,5 MHz,4 MHz,3 MHz;",
+	"P2O[99:98],CPU Timing,Fast,486DX-33,486DX2-66;", // P2i Lab: Intel486 durations (CPU Speed is then unused)
 	"P2O[96],L1 Cache,On,Off;",
 	"P2O[97],x87 FPU,On,Off (at reset);",
 	"P2O[95],CPU Pipeline,Fast,Compatible;",
@@ -795,6 +796,7 @@ system #(
 	.ram_size            (configured_ram_size),
 	.uma_ram             (1'b0),
 	.cpu_speed_osd      (cpu_speed_osd),
+	.pace_sel           ((status[99:98] == 2'd3) ? 2'd0 : status[99:98]),
 	.fast_off           (status[95]),
 	.cache_off          (status[96]),
 	.x87_off            (status[97]),

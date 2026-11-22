@@ -138,6 +138,7 @@ module system (
     input   [1:0] ram_size,       // 0/1/2/3 = 16/32/64/128MB exposed to software
     input         uma_ram,
 	input   [2:0] cpu_speed_osd,  // OSD order: Full/56/30/15/6/5/4/3 MHz
+	input   [1:0] pace_sel,       // P2i Lab: Intel486 instruction durations: 0 off, 1 DX-33, 2 DX2-66
 	input         fast_off,       // Dev menu: fast paths off
 	input         cache_off,      // Dev menu: L1 caches off
 	input         x87_off,        // Dev menu: no coprocessor (at reset)
@@ -537,6 +538,7 @@ z486 #(
     .snoop_valid       (dma_snoop_valid),
     .a20_enable        (a20_enable),
 	.cpu_speed_sel     (cpu_speed_selected),
+	.pace_sel          (pace_sel),
 	.fast_off_req      (fast_off),
 	.cache_off_req     (cache_off),
 	.x87_off_req       (x87_off),
