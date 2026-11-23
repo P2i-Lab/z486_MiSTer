@@ -633,7 +633,9 @@ static bool parse_named_key(string name, SDL_Keycode& key) {
 		{"alt", SDLK_LALT}, {"f1", SDLK_F1}, {"f2", SDLK_F2}, {"f3", SDLK_F3},
 		{"f4", SDLK_F4}, {"f5", SDLK_F5}, {"f6", SDLK_F6}, {"f7", SDLK_F7},
 		{"f8", SDLK_F8}, {"f9", SDLK_F9}, {"f10", SDLK_F10}, {"f11", SDLK_F11},
-		{"f12", SDLK_F12},
+		{"f12", SDLK_F12}, {"minus", SDLK_MINUS}, {"equals", SDLK_EQUALS},
+		{"backslash", SDLK_BACKSLASH}, {"semicolon", SDLK_SEMICOLON}, {"comma", SDLK_COMMA},
+		{"period", SDLK_PERIOD}, {"slash", SDLK_SLASH},
 	};
 	auto it = keys.find(name);
 	if (it != keys.end()) {
@@ -1331,6 +1333,8 @@ int main(int argc, char** argv) {
 	unsigned ram_mb = 64;          // the OSD default
 	bool ram_mb_explicit = false;
 	unsigned cpu_speed_status = 0;
+	unsigned pace_sel = 0;          // CPU Timing: 0 fast, 1 486DX-33, 2 486DX2-66
+	bool pace_sel_explicit = false;
 	string shared_directory;
 	bool opl3_mode = true;
 	bool opl_mode_explicit = false;
@@ -1421,6 +1425,9 @@ int main(int argc, char** argv) {
 			}
 			} else if (arg == "--shared-dir" && i + 1 < argc) {
 				shared_directory = argv[++i];
+			} else if (arg == "--pace-sel" && i + 1 < argc) {
+				pace_sel = static_cast<unsigned>(std::stoul(argv[++i])) & 3u;
+				pace_sel_explicit = true;
 			} else if (arg == "--cpu-speed" && i + 1 < argc) {
 				try {
 					cpu_speed_status = parse_cpu_speed(argv[++i]);
@@ -1824,6 +1831,7 @@ int main(int argc, char** argv) {
 	                         (ram_mb == 128) ? 1 :
 	                         (ram_mb == 16) ? 2 : 3;
 	tb.status = (uint64_t{cpu_speed_status} << 8) |
+	            (uint64_t{pace_sel} << 12) |
 	            (uint64_t{ram_size_code} << 61) |
 	            (uint64_t{variable_vsync} << 4) |
 	            (uint64_t{vga_border} << 54) |
@@ -2050,12 +2058,20 @@ int main(int argc, char** argv) {
 				          std::begin(presentbuffer));
 			}
 			present_dirty = true;
+			// a checksum of the picture: two FRAME lines with the same value show the same picture
+			uint32_t frame_sum = 2166136261u;
+			{
+				const unsigned char* pb = reinterpret_cast<const unsigned char*>(&presentbuffer[0]);
+				for (size_t k = 0; k < sizeof(presentbuffer); k++)
+					frame_sum = (frame_sum ^ pb[k]) * 16777619u;
+			}
 			cout << sim_time << ": FRAME: PE=" << static_cast<int>(tb.dbg_pe)
 			     << " VM=" << static_cast<int>(tb.dbg_vm)
 			     << " CS:EIP=" << std::hex << tb.dbg_cs << ":" << tb.dbg_eip
 			     << std::dec << " pix=" << frame_pix_cnt
 			     << " lines=" << frame_line_max
-			     << " xmax=" << frame_x_max;
+			     << " xmax=" << frame_x_max
+			     << " sum=" << std::hex << frame_sum << std::dec;
 			if (zsst_frame)
 				cout << " zsst=" << resolution_x << "x" << resolution_y;
 			else if (svga_frame)
@@ -2561,6 +2577,9 @@ int main(int argc, char** argv) {
 	if (vga_border_explicit)
 		tb.status = (tb.status & ~(uint64_t{1} << 54)) |
 		            (uint64_t{vga_border} << 54);
+	if (pace_sel_explicit)
+		tb.status = (tb.status & ~(uint64_t{3} << 12)) |
+		            (uint64_t{pace_sel} << 12);
 	tb.eval();
 
     if (!shared_directory.empty()) {

@@ -623,7 +623,8 @@ system #(
 	.ram_size            (status[62:61] + 2'd2), // OSD index 0-3 = 64/128/16/32MB
 	.uma_ram             (1'b0),
 	.cpu_speed_osd      (cpu_speed_osd),
-	.pace_sel           (2'd0),          // sim: +pace_rate=N (z486.sv)
+	.pace_sel           (status[13:12]), // sim: --pace-sel N (0 fast, 1 486DX-33, 2 486DX2-66; the
+	                                     // rates suppose CLOCK_RATE_HZ = 85 MHz), or +pace_rate=N (z486.sv)
 	.fast_off           (1'b0),          // sim: +z486_fast_off / +z486_fast_toggle=N
 	.cache_off          (1'b0),          // sim: +z486_cache_off / +z486_cache_toggle=N
 	.x87_off            (sim_x87_off),   // +z486_x87_off, as the OSD switch
