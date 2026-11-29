@@ -93,6 +93,9 @@ module tb_sdram_dma_priority;
         valid0 = 0;
         valid1 = 1;
         do @(negedge clk); while (!ready1);
+        // P2i Lab: the open-page controller takes the next request beside a read's last word, so
+        // the burst's 15th beat may pulse in the cycle ready1 does: it is counted on the next edge
+        @(negedge clk);
         if (cpu_beats != 15) $fatal(1, "DMA preempted CPU read burst (%0d beats)", cpu_beats);
         valid1 = 0;
         repeat (128) @(negedge clk);

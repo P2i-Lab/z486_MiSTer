@@ -66,6 +66,21 @@ $(OBJ_DIR)/Vtb_sdram_dma_sim: tb_sdram_dma_priority.sv ../src/memory/sdram_sim.v
 	$(VERILATOR) --binary --timing -Wno-fatal --Mdir $(OBJ_DIR)/sdram_dma_sim \
 		--top-module tb_sdram_dma_priority $^ -o ../Vtb_sdram_dma_sim
 
+# P2i Lab: the controller at the production clock against two strict chip models (every SDRAM
+# timing rule checked): random two-port traffic against a reference memory, the same with a
+# requester like system.sv's boot copier and no reset pulse, and the throughput patterns
+.PHONY: test-sdram-perf
+test-sdram-perf: $(OBJ_DIR)/Vtb_sdram_perf
+	./$(OBJ_DIR)/Vtb_sdram_perf +seed=1
+	./$(OBJ_DIR)/Vtb_sdram_perf +seed=2 +stale=1 +noreset
+	./$(OBJ_DIR)/Vtb_sdram_perf +mode=1
+
+test: test-sdram-perf
+
+$(OBJ_DIR)/Vtb_sdram_perf: tb_sdram_perf.sv sdram_chip_model.sv ../src/memory/sdram.v | $(OBJ_DIR)
+	$(VERILATOR) --binary --timing -Wno-fatal --Mdir $(OBJ_DIR)/sdram_perf \
+		--top-module tb_sdram_perf $^ -o ../Vtb_sdram_perf
+
 OPL_DIR := ../src/soc/sound/opl3
 OPL_SOURCES := $(OPL_DIR)/opl3_pkg.sv $(filter-out $(OPL_DIR)/opl3_pkg.sv,$(wildcard $(OPL_DIR)/*.sv)) $(OPL_DIR)/afifo.v ../src/common/synchronizer.sv
 

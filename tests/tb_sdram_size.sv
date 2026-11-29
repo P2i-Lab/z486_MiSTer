@@ -71,6 +71,18 @@ module tb_sdram_size;
                 @(posedge clk);
                 #1;
             end while (!ready);
+            // P2i Lab: the open-page controller activates the row after it takes the request
+            // (OPEN), first precharging the bank when an earlier case left another row open in
+            // it, and refreshes (every few cycles at this clock) come between: the ACT is the
+            // first command that is not a NOP, a PRECHARGE or a REFRESH
+            @(negedge clk);
+            valid = 0;
+            while ({sdram_nras, sdram_ncas, sdram_nwe} === 3'b111 ||
+                   {sdram_nras, sdram_ncas, sdram_nwe} === 3'b010 ||
+                   {sdram_nras, sdram_ncas, sdram_nwe} === 3'b001) begin
+                @(posedge clk);
+                #1;
+            end
             if ({sdram_nras, sdram_ncas, sdram_nwe} !== 3'b011 ||
                 sdram_ncs !== expected_cs || sdram_ba !== expected_bank ||
                 sdram_a !== expected_row || sdram_dqm !== expected_row[12:11]) begin
@@ -79,8 +91,6 @@ module tb_sdram_size;
                        expected_cs, expected_bank, expected_row);
                 $fatal;
             end
-            @(negedge clk);
-            valid = 0;
             do begin
                 @(posedge clk);
                 #1;
@@ -100,12 +110,17 @@ module tb_sdram_size;
         resetn = 1;
         while (busy) @(posedge clk);
 
-        // 16MB maps to bank 2 under the 32MB module geometry.
-        expect_activate(2'd1, 27'h100_0000, 1'b0, 2'b10, 13'd0, 13'd0);
-        // The same address maps to bank 1 under 64MB geometry.
-        expect_activate(2'd2, 27'h100_0000, 1'b0, 2'b01, 13'd0, 13'd0);
+        // P2i Lab: the bank sits right above the columns (src/memory/sdram.v, BANK_INTERLEAVE):
+        // 32MB geometry bank = addr[11:10], row = addr[24:12]; 64/128MB bank = addr[12:11],
+        // row = addr[25:13]; the columns are unchanged.
+        // 16MB is row 1000h of bank 0 under the 32MB module geometry.
+        expect_activate(2'd1, 27'h100_0000, 1'b0, 2'b00, 13'h1000, 13'd0);
+        // The same address is row 0800h under 64MB geometry.
+        expect_activate(2'd2, 27'h100_0000, 1'b0, 2'b00, 13'h0800, 13'd0);
         // Upper row address bits are also mirrored onto the MiSTer DQM pins.
-        expect_activate(2'd2, 27'h080_0000, 1'b0, 2'b00, 13'h1000, 13'd0);
+        expect_activate(2'd2, 27'h200_0000, 1'b0, 2'b00, 13'h1000, 13'd0);
+        // Neighbouring 2KB blocks are in different banks.
+        expect_activate(2'd2, 27'h000_1800, 1'b0, 2'b11, 13'd0, 13'd0);
         // A10 is a column bit on 64/128MB modules, not a row bit as on 32MB.
         expect_activate(2'd2, 27'h000_0400, 1'b0, 2'b00, 13'd0, 13'h0200);
         // The upper 64MB of a 128MB module selects its second chip.
