@@ -15,6 +15,8 @@
 //   with another row open. Byte writes without DQM still read the half they change first, now
 //   inside the open row. The read data is taken CAS + 2 cycles after each READ command, as
 //   before (counted per command, so a READ may start in any cycle).
+//   The registers that drive the SDRAM pins use no synchronous load / clear, so that the fitter
+//   always packs them into the pins' I/O cells (see SDRAM_PIN_REG below).
 //
 // This is a 32-bit, low-latency controller for 32/64/128MB MiSTer SDRAM
 // modules. A 128MB module contains two complementary-CS 64MB chips.
@@ -45,10 +47,12 @@ module sdram
     inout      [15:0] SDRAM_DQ,
     output     [12:0] SDRAM_A,
     output     [1:0]  SDRAM_DQM,
+    (* altera_attribute = "-name ALLOW_SYNCH_CTRL_USAGE OFF" *)
     output reg [1:0]  SDRAM_BA,
     output            SDRAM_nWE,
     output            SDRAM_nRAS,
     output            SDRAM_nCAS,
+    (* altera_attribute = "-name ALLOW_SYNCH_CTRL_USAGE OFF" *)
     output reg        SDRAM_nCS,
     output            SDRAM_CKE,    // always 1
 
@@ -152,9 +156,18 @@ reg busy_r;
 always @(posedge clk) busy_r <= busy;
 assign busy = ~nce_r ? busy_buf : busy_r;    // use busy_buf value the next cycle of CE
 
+// The registers that drive the SDRAM pins must sit in the pins' I/O cells (FAST_OUTPUT_REGISTER,
+// FAST_OUTPUT_ENABLE_REGISTER), or the command, address and data reach the chip later than its
+// clock edge allows (SDRAM_CLK is only half a cycle after clk). An I/O cell register has no
+// synchronous load: if synthesis builds one of these registers with a synchronous load and a
+// synchronous clear, the fitter cannot pack it (warning 176279) and leaves it in the fabric. That
+// happened to SDRAM_A[8:1] in the first open-page build, which then did not boot on a board.
+// So these registers use no synchronous control signals (their logic is in front of them).
+`define SDRAM_PIN_REG (* altera_attribute = "-name ALLOW_SYNCH_CTRL_USAGE OFF" *)
+
 // Tri-state DQ
-reg        dq_oen;          // 0: drive dq_out, 1: Hi-Z
-reg [15:0] dq_out;
+`SDRAM_PIN_REG reg        dq_oen;          // 0: drive dq_out, 1: Hi-Z
+`SDRAM_PIN_REG reg [15:0] dq_out;
 assign SDRAM_DQ = dq_oen ? {16{1'bZ}} : dq_out;
 wire [15:0] dq_in = SDRAM_DQ;
 
@@ -165,8 +178,8 @@ reg  [15:0] dq_r;
 always @(posedge clk) dq_r <= dq_in;
 
 // Command/address
-reg [2:0]  cmd;
-reg [12:0] a;
+`SDRAM_PIN_REG reg [2:0]  cmd;
+`SDRAM_PIN_REG reg [12:0] a;
 reg [1:0]  dqm_mask;
 assign {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE} = cmd;
 assign SDRAM_A  = a;
