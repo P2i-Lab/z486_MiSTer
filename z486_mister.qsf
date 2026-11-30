@@ -301,6 +301,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE src/z486/hardwired_control.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/data_access.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/cpu_throttle.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/pace486.sv
+set_global_assignment -name SYSTEMVERILOG_FILE src/z486/bus486.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/interrupt_controller.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/data_unit.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/address_unit.sv

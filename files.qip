@@ -6,6 +6,7 @@ set_global_assignment -name SYSTEMVERILOG_FILE src/z486/z486_pkg.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/ucode_rom.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/cpu_throttle.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/pace486.sv
+set_global_assignment -name SYSTEMVERILOG_FILE src/z486/bus486.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/interrupt_controller.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/alu.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/shifter.sv

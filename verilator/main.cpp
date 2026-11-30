@@ -2130,6 +2130,8 @@ int main(int argc, char** argv) {
 				}
 				if (!stop_on_text.empty() && screen.find(stop_on_text) != std::string::npos) {
 					cout << sim_time << ": stop-on-text matched [" << stop_on_text << "]\n";
+					// P2i Lab: the screen it stopped on (a benchmark's results)
+					dump_nonempty_rows(screen);
 					running = false;
 				}
 				if (next_text_key_event < text_key_events.size()) {

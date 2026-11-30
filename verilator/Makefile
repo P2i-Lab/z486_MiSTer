@@ -43,7 +43,7 @@ SOURCES = $(EXTRA_SOURCES) \
 		  ../z486_mister_sim.sv \
 		  $(D)/system.sv \
 		  $(DZ)/z486_pkg.sv $(DZ)/ucode_rom.sv $(DZ)/microsequencer.sv $(DZ)/event_control.sv $(DZ)/hardwired_control.sv $(DZ)/data_access.sv $(DZ)/z486.sv \
-		  $(DZ)/cpu_throttle.sv $(DZ)/pace486.sv $(DZ)/interrupt_controller.sv \
+		  $(DZ)/cpu_throttle.sv $(DZ)/pace486.sv $(DZ)/bus486.sv $(DZ)/interrupt_controller.sv \
 		  $(DZ)/data_unit.sv $(DZ)/address_unit.sv $(DZ)/shifter.sv $(DZ)/mul_div.sv $(DZ)/decoder.sv \
 		  $(DZ)/alu.sv $(DZ)/alu_alt.sv $(DZ)/prefetch.sv $(DZ)/segmentation_unit.sv \
 		  $(DZ)/paging_unit.sv $(DZ)/paging_tlb.sv $(DZ)/paging_walker.sv \
