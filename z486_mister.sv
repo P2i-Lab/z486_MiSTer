@@ -103,9 +103,17 @@ module emu
 );
 
 localparam CLOCK_RATE_HZ = 85_000_000;
+`ifdef P2I_CORE_FAST
+// P2i Lab, 2026-12-04: the Fast core's caches are 16 KB each (a 486DX4's cache is 16 KB): fewer
+// misses, for speed. The 486 core keeps 8 KB: its 486 durations do not depend on them (pace486
+// models the 486's cache itself), so it keeps the room.
+localparam DCACHE_SET_BITS = 8;
+localparam ICACHE_SET_BITS = 8;
+`else
 localparam DCACHE_SET_BITS = 7;   // dcache size: 8 = 16KB, 7 = 8KB (4 ways x 16B/line)
-localparam DCACHE_LINE_WRAP = 1'b1; // the SDRAM backend wraps line reads (critical word first)
 localparam ICACHE_SET_BITS = 7;   // icache size: 8 = 16KB, 7 = 8KB
+`endif
+localparam DCACHE_LINE_WRAP = 1'b1; // the SDRAM backend wraps line reads (critical word first)
 localparam ENABLE_X87 = 1'b1;     // Experimental x87 sidecar build
 localparam ENABLE_CMS = 1'b0;     // Save about 1K ALMs; OPL2/3 remains available.
 

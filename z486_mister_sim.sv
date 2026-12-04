@@ -464,13 +464,18 @@ split_sdram_backend #(
 
 system #(
 	.SYS_FREQ(CLOCK_RATE_HZ),
+`ifdef P2I_CORE_FAST
+	.DCACHE_SET_BITS(8),   // P2i Lab: the Fast core's 16 KB caches, as z486_mister.sv
+	.ICACHE_SET_BITS(8),
+`else
 	.DCACHE_SET_BITS(7),   // DEBUG: reproduce 8KB doom crash
+	.ICACHE_SET_BITS(7),
+`endif
 `ifdef Z486_WB_SIM
 	.DCACHE_LINE_WRAP(1'b0), // whole aligned lines
 `else
 	.DCACHE_LINE_WRAP(1'b1), // as z486_mister.sv: the SDRAM backend wraps line reads
 `endif
-	.ICACHE_SET_BITS(7),
 	.ENABLE_X87(ENABLE_X87),
 	.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX),
 	.ENABLE_CMS(1'b0),
