@@ -148,8 +148,19 @@ localparam CONF_STR = {
 	"P2-;",
 	"P2oTU,RAM Size,64MB,128MB,16MB,32MB;", // Lowercase 'o' maps T/U to status[62:61].
 	"P2-;",
+`ifdef P2I_CORE_486
+	// P2i Lab, 2026-12-04: the 486 core (P2I_CORE_486): Intel486 durations always, at the DX2-66 rate or
+	// at the DX-33 one (a DX2-66 with its Turbo button off, hence the line Turbo On / Off, on its own status bit
+	// 100 so that the CPU Timing value an older z486 core left in the shared Z486.CFG means nothing here); no Fast setting,
+	// no CPU Speed throttle.
+	"P2O[100],Turbo,On (486DX2-66),Off (486DX-33);",
+`elsif P2I_CORE_FAST
+	// P2i Lab, 2026-12-04: the Fast core (P2I_CORE_FAST): no Intel486 durations, so no CPU Timing line.
+	"P2O8A,CPU Speed,Full,56 MHz,30 MHz,15 MHz,6 MHz,5 MHz,4 MHz,3 MHz;",
+`else
 	"P2O8A,CPU Speed,Full,56 MHz,30 MHz,15 MHz,6 MHz,5 MHz,4 MHz,3 MHz;",
 	"P2O[99:98],CPU Timing,Fast,486DX-33,486DX2-66;", // P2i Lab: Intel486 durations (CPU Speed is then unused)
+`endif
 	"P2O[96],L1 Cache,On,Off;",
 	"P2O[97],x87 FPU,On,Off (at reset);",
 	"P2O[95],CPU Pipeline,Fast,Compatible;",
@@ -197,7 +208,11 @@ wire        reset_req = buttons[1] | status[0];
 reg  [2:0]  reset_sync_r = 3'b111;
 
 wire [127:0] status;
+`ifdef P2I_CORE_486
+wire  [2:0] cpu_speed_osd = 3'd0;         // P2i Lab: the 486 core times every instruction (the throttle unused)
+`else
 wire  [2:0] cpu_speed_osd = status[10:8]; // Original four OSD encodings are unchanged.
+`endif
 wire  [1:0] buttons;
 wire [10:0] ps2_key;
 wire [24:0] ps2_mouse;
@@ -813,7 +828,13 @@ system #(
 	.ram_size            (configured_ram_size),
 	.uma_ram             (1'b0),
 	.cpu_speed_osd      (cpu_speed_osd),
+`ifdef P2I_CORE_486
+	.pace_sel           (status[100] ? 2'd1 : 2'd2),                  // Turbo Off: 486DX-33 (1); On: 486DX2-66 (2)
+`elsif P2I_CORE_FAST
+	.pace_sel           (2'd0),                                      // Fast: no Intel486 durations
+`else
 	.pace_sel           ((status[99:98] == 2'd3) ? 2'd0 : status[99:98]),
+`endif
 	.fast_off           (status[95]),
 	.cache_off          (status[96]),
 	.x87_off            (status[97]),
@@ -1209,7 +1230,15 @@ assign DDRAM_CLK     = clk_sys;
 assign SDRAM_CLK     = clk_sdram;
 
 assign UART_RTS      = uart_com1_mode & com1_rts_n;
+// P2i Lab, 2026-12-04: P2I_NO_DEBUG_UART (set by the qsf of the MiSTer builds): z486's debug stream
+// (the reset banner, the BIOS debug port and system.sv's stall watchdog) is not sent and the line
+// idles when no UART mode is set; synthesis then drops that logic, which serves developers only
+// (room for the x87). Simulation does not define the macro.
+`ifdef P2I_NO_DEBUG_UART
+assign UART_TXD      = uart_midi_mode ? mpu_uart_tx : uart_com1_mode ? com1_tx : 1'b1;
+`else
 assign UART_TXD      = uart_midi_mode ? mpu_uart_tx : uart_com1_mode ? com1_tx : debug_uart_tx;
+`endif
 assign UART_DTR      = uart_com1_mode & com1_dtr_n;
 
 wire        mt32_reset    = status[84] | reset_sync_r[2] | core_soft_reset_req;

@@ -786,7 +786,7 @@ wire         bob_deint;
 		.swblack  (hdmi_blackout),
 
 	`ifdef MISTER_NEAREST_ONLY
-		.mode     (5'b00000),
+		.mode     ({1'b0, ~lowlat, 3'b000}),
 	`else
 		.mode     ({~lowlat,LFB_EN ? LFB_FLT : |scaler_flt,2'b00}),
 	`endif
