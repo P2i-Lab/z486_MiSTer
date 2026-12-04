@@ -638,6 +638,17 @@ always @(posedge clk_sys) begin
 end
 
 wire vga_wr_done;    // unused in ready path, still connected to main_memory output
+wire mm_vga_busy;    // P2i Lab: main_memory still writing (or reading) VGA memory
+// P2i Lab (vgapost): the Fast core posts its VGA memory writes (z486 bus_unit.sv): its next
+// bus cycle can follow the last write's acceptance by two cycles, while main_memory still
+// writes the bytes of a planar dword (one a cycle in the Fast core). An I/O cycle (an OUT to the
+// sequencer's map mask or the graphics controller) starts only once that write is finished,
+// as on a real VGA card, so the last bytes keep the registers they were written under.
+`ifdef P2I_CORE_FAST
+wire io_after_vga = !mm_vga_busy;
+`else
+wire io_after_vga = 1'b1;
+`endif
 reg zsst_read_pending;
 wire zsst_read_response = zsst_read_pending && zsst_host_rsp_valid;
 wire mem_bus_resp_valid = avm_readdatavalid | zsst_read_response;
@@ -747,6 +758,7 @@ main_memory #(.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX)) main_memory (
 	.vga_read_plane    (video_read_plane),
 	.vga_write_mode    (video_write_mode),
 	.vga_wr_done       (vga_wr_done),
+	.vga_busy_o        (mm_vga_busy),
 
 	// DDR3 SVGA framebuffer read/write port (muxed onto ddram_* after boot)
 	.fb_ddram_addr        (fb_ddram_addr),
@@ -878,8 +890,8 @@ iobus_adapter iobus_adapter (
     .cpu_be            (cpu_be),
     .cpu_din           (cpu_dout_z),
     .cpu_dout          (io_bus_dout),
-    .cpu_io_rd         (cpu_valid && !cpu_write && cpu_io_sig && !cpu_inta),
-    .cpu_io_wr         (cpu_valid && cpu_write && cpu_io_sig && !cpu_inta),
+    .cpu_io_rd         (cpu_valid && !cpu_write && cpu_io_sig && !cpu_inta && io_after_vga),
+    .cpu_io_wr         (cpu_valid && cpu_write && cpu_io_sig && !cpu_inta && io_after_vga),
     .cpu_io_ready      (io_bus_ready),
     // Peripheral byte bus
     .io_address        (iobus_address),

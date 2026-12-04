@@ -1,7 +1,18 @@
 // Main memory mux - most accesses go to SDRAM, VGA accesses go to vga module.
 // nand2mario, 7/2025
 module main_memory #(
-    parameter ENABLE_SHARED_MAILBOX = 1'b0
+    parameter ENABLE_SHARED_MAILBOX = 1'b0,
+    // P2i Lab (vgabyte): VGA_WRITE hands vga.v a byte every clock (1) or every other clock (0).
+    // vga.v writes the plane RAMs in the clock its mem_write is high, from that clock's address
+    // and data (all three registered here and changed together), and keeps no state between two
+    // writes (its latches load on reads), so the bytes of a planar dword need not be a clock
+    // apart: 5 clocks a dword instead of 9. The Fast core takes 1; the 486 core keeps the
+    // original pace. tests/tb_vga_byte_clock.sv checks that both give the same planes.
+`ifdef P2I_CORE_FAST
+    parameter bit VGA_BYTE_A_CLOCK = 1'b1
+`else
+    parameter bit VGA_BYTE_A_CLOCK = 1'b0
+`endif
 ) (
     input             clk,
     input             reset,
@@ -54,6 +65,9 @@ module main_memory #(
     input      [1:0]  vga_write_mode,
 
     output reg        vga_wr_done,    // pulses 1 cycle when VGA write completes
+    // P2i Lab: a VGA / framebuffer access accepted and not finished yet (a planar dword
+    // writes its four bytes in the 4 cycles after its acceptance, 8 without VGA_BYTE_A_CLOCK)
+    output            vga_busy_o,
 
     // DDR3 SVGA framebuffer read/write port (used when vga_fb_en; post-boot).
     // ET4000 linear address = bank(vga_wr_seg/rd_seg)*64KB + window offset.
@@ -69,6 +83,7 @@ module main_memory #(
 );
 
 reg vga_busy;
+assign vga_busy_o = vga_busy;
 reg vga_dout_ready;
 reg [31:0] vga_dout;
 reg vga_accepted;
@@ -406,7 +421,8 @@ always @(posedge clk) begin
                     end
                 end
             VGA_WRITE: begin
-                if (!vga_write) begin
+                // P2i Lab (vgabyte): a byte a clock with VGA_BYTE_A_CLOCK (the Fast core).
+                if (VGA_BYTE_A_CLOCK || !vga_write) begin
                     vga_write <= vga_be[0];
                     vga_be <= vga_be[3:1];
                     vga_address[1:0] <= vga_address[1:0] + 2'd1;
