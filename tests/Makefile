@@ -121,6 +121,16 @@ $(OBJ_DIR)/Vtb_vga_byte_clock: tb_vga_byte_clock.sv ../src/memory/main_memory.sv
 	$(VERILATOR) --binary --timing -Wno-fatal --Mdir $(OBJ_DIR)/vga_byte_clock \
 		--top-module tb_vga_byte_clock $^ -o ../Vtb_vga_byte_clock
 
+.PHONY: test-vga-corner-cases
+test-vga-corner-cases: $(OBJ_DIR)/Vtb_vga_corner_cases
+	./$(OBJ_DIR)/Vtb_vga_corner_cases
+
+test: test-vga-corner-cases
+
+$(OBJ_DIR)/Vtb_vga_corner_cases: tb_vga_corner_cases.sv ../src/soc/vga.v ../src/common/dpram.v | $(OBJ_DIR)
+	$(VERILATOR) --binary --timing -Wno-fatal --Mdir $(OBJ_DIR)/vga_corner_cases \
+		--top-module tb_vga_corner_cases $^ -o ../Vtb_vga_corner_cases
+
 $(OBJ_DIR):
 	mkdir -p $@
 
