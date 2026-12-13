@@ -18,9 +18,23 @@ module vga_out
 	output reg    de_o
 );
 
-wire [7:0] red   = din[23:16];
-wire [7:0] green = din[15:8];
-wire [7:0] blue  = din[7:0];
+// P2i Lab: the inputs are registered first. In the z486 cores the analog output always takes the scaler's picture, on
+// the HDMI clock (148.5 MHz in the timing analysis), and the YPbPr adders below were fed straight from the OSD's
+// data-enable register (it blanks the 24 colour wires), across the chip: 6.2 ns of data delay in the 6.73 ns cycle,
+// -0.126 ns in z486fast15 seed 7. Colours and syncs all take one clock more, so the picture does not move.
+reg [23:0] din0;
+reg        hsync0, vsync0, csync0, de0;
+always @(posedge clk) begin
+	din0   <= din;
+	hsync0 <= hsync;
+	vsync0 <= vsync;
+	csync0 <= csync;
+	de0    <= de;
+end
+
+wire [7:0] red   = din0[23:16];
+wire [7:0] green = din0[15:8];
+wire [7:0] blue  = din0[7:0];
 
 // http://marsee101.blog19.fc2.com/blog-entry-2311.html
 
@@ -60,12 +74,12 @@ always @(posedge clk) begin
 	pb <= pb_2[18] ? 8'd0 : pb_2[16] ? 8'd255 : pb_2[15:8];
 	pr <= pr_2[18] ? 8'd0 : pr_2[16] ? 8'd255 : pr_2[15:8];
 
-	hsync_o <= hsync2; hsync2 <= hsync1; hsync1 <= hsync;
-	vsync_o <= vsync2; vsync2 <= vsync1; vsync1 <= vsync;
-	csync_o <= csync2; csync2 <= csync1; csync1 <= csync;
-	de_o    <= de2;    de2    <= de1;    de1    <= de;
+	hsync_o <= hsync2; hsync2 <= hsync1; hsync1 <= hsync0;
+	vsync_o <= vsync2; vsync2 <= vsync1; vsync1 <= vsync0;
+	csync_o <= csync2; csync2 <= csync1; csync1 <= csync0;
+	de_o    <= de2;    de2    <= de1;    de1    <= de0;
 
-	rgb <= din2; din2 <= din1; din1 <= din;
+	rgb <= din2; din2 <= din1; din1 <= din0;
 end
 
 assign dout = ypbpr_en ? {pr, y, pb} : rgb;
