@@ -3,7 +3,7 @@
 // Built instead of sdram_sim.v (verilator/Makefile, SDRAM_MODEL=hw): module sdram here wraps the
 // hardware controller src/memory/sdram.v (compiled with SDRAM_HWSIM defined, under the name
 // sdram_ctrl) and the module's SDRAM chips, so that the whole-system simulation runs with the
-// timing of the board (the controller's cycles, its refreshes, its read-modify-writes) rather
+// timing of the board (the controller's cycles, its refreshes, its byte masks) rather
 // than sdram_sim.v's behavioural timing. The chips hold their data in the flat array mem (16-bit
 // words by byte address / 2), the one sdram_sim.v exposes to the harness (RAM images, cosim,
 // checkpoints): the chip's (chip, bank, row, column) is turned back into the byte address with
@@ -222,9 +222,12 @@ always @(negedge clk) begin
             if (cyc < t_act[ch][ba] + T_RCD) rule(ch, $sformatf("READ/WRITE bank %0d within tRCD", ba));
             w = word_index(ch[0], ba, row[ch][ba], a[9:0], sdram_size);
             if (cmd == CMD_WR) begin
-                mem[w] = dq;
+                // the byte masks: the chips' DQMH / DQML are wired to A12 / A11 on a MiSTer module
+                if (!a[12]) mem[w][15:8] = dq[15:8];
+                if (!a[11]) mem[w][7:0]  = dq[7:0];
                 t_wr[ch][ba] = cyc;
             end else begin
+                if (a[12:11] != 2'b00) rule(ch, "READ with a byte masked (A12 / A11 are DQMH / DQML)");
                 rd_v[CL] = 1'b1;
                 rd_d[CL] = mem[w];
             end

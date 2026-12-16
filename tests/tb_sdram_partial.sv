@@ -170,7 +170,18 @@ module tb_sdram_partial;
             CMD_Write: begin
                 col = sdram_a[8:0];
                 idx = half_index(sdram_ba, active_row[sdram_ba], col);
-                if (active_valid[sdram_ba]) sdram_mem[idx] = sdram_dq;
+                // P2i Lab (dqmw): the byte masks, as a MiSTer module takes them (DQMH / DQML are
+                // wired to A12 / A11); the core's DQM pins must carry the same two bits
+                if (sdram_dqm !== sdram_a[12:11]) begin
+                    $display("FAIL: WRITE with DQM pins %b and A[12:11] %b", sdram_dqm, sdram_a[12:11]);
+                    $fatal(1);
+                end
+                if (active_valid[sdram_ba]) begin
+                    automatic reg [15:0] old;
+                    old = sdram_mem.exists(idx) ? sdram_mem[idx] : 16'h0000;
+                    sdram_mem[idx] = {sdram_a[12] ? old[15:8] : sdram_dq[15:8],
+                                      sdram_a[11] ? old[7:0]  : sdram_dq[7:0]};
+                end
                 write_cmd_count++;
             end
             CMD_PreCharge: begin
@@ -335,9 +346,15 @@ module tb_sdram_partial;
 
         check_write_case("low half direct",  25'h00100, 32'h11223344, 32'h0000BEEF, 4'b0011, 32'h1122BEEF, 0, 1);
         check_write_case("high half direct", 25'h00104, 32'h11223344, 32'hCAFE0000, 4'b1100, 32'hCAFE3344, 0, 1);
-        check_write_case("low byte rmw",     25'h00108, 32'h11223344, 32'h000000AA, 4'b0001, 32'h112233AA, 1, 1);
-        check_write_case("high byte rmw",    25'h0010C, 32'h11223344, 32'h00BB0000, 4'b0100, 32'h11BB3344, 1, 1);
-        check_write_case("cross half rmw",   25'h00110, 32'h11223344, 32'h00CCDD00, 4'b0110, 32'h11CCDD44, 2, 2);
+        // P2i Lab (dqmw): a partial write masks its other bytes: no READ first. The bytes not enabled
+        // carry other values than the memory's (99): a mask lost shows.
+        check_write_case("byte 0",           25'h00108, 32'h11223344, 32'h999999AA, 4'b0001, 32'h112233AA, 0, 1);
+        check_write_case("byte 1",           25'h00108, 32'h11223344, 32'h9999AB99, 4'b0010, 32'h1122AB44, 0, 1);
+        check_write_case("byte 2",           25'h0010C, 32'h11223344, 32'h99BB9999, 4'b0100, 32'h11BB3344, 0, 1);
+        check_write_case("byte 3",           25'h0010C, 32'h11223344, 32'hBC999999, 4'b1000, 32'hBC223344, 0, 1);
+        check_write_case("bytes 1 and 2",    25'h00110, 32'h11223344, 32'h99CCDD99, 4'b0110, 32'h11CCDD44, 0, 2);
+        check_write_case("bytes 0 to 2",     25'h00118, 32'h11223344, 32'h99CCDDEE, 4'b0111, 32'h11CCDDEE, 0, 2);
+        check_write_case("bytes 1 to 3",     25'h0011C, 32'h11223344, 32'hBBCCDD99, 4'b1110, 32'hBBCCDD44, 0, 2);
         check_write_case("full dword",       25'h00114, 32'h11223344, 32'hAABBCCDD, 4'b1111, 32'hAABBCCDD, 0, 2);
 
         // Line reads: critical dword first, wrapping within the 16-byte line.

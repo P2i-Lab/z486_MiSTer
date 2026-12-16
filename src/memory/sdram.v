@@ -12,9 +12,13 @@
 //   precharges every bank. The bank is taken from the address bits just above the row's
 //   columns (BANK_INTERLEAVE = 1), so that neighbouring 2 KB blocks (1 KB on a 32 MB module) sit
 //   in different banks and the code, the stack and the data of a program rarely share a bank
-//   with another row open. Byte writes without DQM still read the half they change first, now
-//   inside the open row. The read data is taken CAS + 2 cycles after each READ command, as
+//   with another row open. The read data is taken CAS + 2 cycles after each READ command, as
 //   before (counted per command, so a READ may start in any cycle).
+// 2026.12 (P2i Lab): byte masks on every board (dqmw). A MiSTer module has no separate mask
+//   wires: its chips' DQMH / DQML pins are wired to A12 / A11, which a READ or a WRITE leaves
+//   free. A WRITE puts the inverted byte enables there (and on the DQM pins, for a board that
+//   wires them), so a byte or a 3-byte write costs no more than a full one; it used to read the
+//   halves it changed first. A READ keeps both low: its data is not masked.
 //   The registers that drive the SDRAM pins use no synchronous load / clear, so that the fitter
 //   always packs them into the pins' I/O cells (see SDRAM_PIN_REG below).
 //
@@ -38,7 +42,7 @@ module sdram
 `endif
 #(
     parameter         FREQ = 64_800_000,
-    parameter         HAS_DQM = 1'b1,     // Set to 0 for MiSTer modules. They do not have DQM pins.
+    parameter         HAS_DQM = 1'b1,     // 0: MiSTer modules, the chips' DQM pins are wired to A12 / A11
     parameter         FAST_GRADE = 1'b1,  // 1: Alliance -6 speed grade, 0: -7 speed grade
     parameter         BANK_INTERLEAVE = 1'b1
 )
@@ -183,8 +187,8 @@ always @(posedge clk) dq_r <= dq_in;
 reg [1:0]  dqm_mask;
 assign {SDRAM_nRAS, SDRAM_nCAS, SDRAM_nWE} = cmd;
 assign SDRAM_A  = a;
-// MiSTer SDRAM modules repurpose the DQM connector pins as the upper
-// address bits. Drive real byte masks only on conventional SDRAM wiring.
+// The byte masks: the DQM pins of a conventional board; on a MiSTer module the chips take them
+// from A12 / A11 (cmd_write_half), and the core's DQM pins repeat those two bits.
 assign SDRAM_DQM = HAS_DQM ? dqm_mask : a[12:11];
 assign SDRAM_CKE= 1'b1;
 
@@ -225,7 +229,6 @@ localparam CONFIG   = 4'd1;
 localparam IDLE     = 4'd2;
 localparam OPEN     = 4'd3;   // precharge / activate the request's row, then its first command
 localparam READ     = 4'd4;
-localparam RMW_READ = 4'd5;
 localparam WRITE    = 4'd6;
 localparam REFRESH  = 4'd7;
 
@@ -256,7 +259,6 @@ reg [3:0]  be_buf;
 reg        req_large_buf;
 reg        req_chip_buf;
 reg        req_wr_buf;
-reg        req_rmw_buf;
 reg        init_chip;
 reg [2:0]  bi_buf;            // the request's {chip, bank}
 reg [12:0] row_buf;
@@ -294,20 +296,7 @@ reg [8:0]  rd_col_base;       // starting dword column (0..511)
 reg        rd_wrap;           // 4-dword line: the column wraps within the line
 reg [15:0] rd_lo16;           // latch low-half before composing 32-bit
 reg [RD_LAT-1:0] rd_pipe;     // a READ issued RD_LAT cycles ago returns its half now
-reg [1:0]  rmw_issued;
-reg [1:0]  rmw_received;
-reg [1:0]  rmw_total_reads;
-reg [1:0]  rmw_read_halfs;
-reg [31:0] rmw_old_data;
 reg [1:0]  wr_halfs;          // bit0=write low 16-bit half, bit1=write high 16-bit half
-reg        wr_step;           // WRITE: the high half of a two-half write is next
-
-function [31:0] byte_merge(input [31:0] old_data, input [31:0] new_data, input [3:0] be);
-    byte_merge = {be[3] ? new_data[31:24] : old_data[31:24],
-                  be[2] ? new_data[23:16] : old_data[23:16],
-                  be[1] ? new_data[15:8]  : old_data[15:8],
-                  be[0] ? new_data[7:0]   : old_data[7:0]};
-endfunction
 
 // The address split. The bank sits above the columns (BANK_INTERLEAVE) or at the top (the
 // original layout); a 128MB module selects its chip with bit 26.
@@ -358,12 +347,14 @@ task automatic cmd_read_half(input [9:0] col16);
 endtask
 
 task automatic cmd_write_half(input hi);
+    reg [1:0] mask;            // {DQMH, DQML}: 1 = the byte is left as it is
     begin
+        mask      = hi ? ~be_buf[3:2] : ~be_buf[1:0];
         cmd       <= CMD_Write;
         SDRAM_nCS <= req_chip_buf;
         SDRAM_BA  <= bi_buf[1:0];
-        a         <= req_large_buf ? {3'b000, col_buf, hi} : {4'b0000, col_buf[7:0], hi};
-        dqm_mask  <= hi ? {~be_buf[3], ~be_buf[2]} : {~be_buf[1], ~be_buf[0]};
+        a         <= req_large_buf ? {mask, 1'b0, col_buf, hi} : {mask, 2'b00, col_buf[7:0], hi};
+        dqm_mask  <= mask;
         dq_out    <= hi ? din_buf[31:16] : din_buf[15:0];
         dq_oen    <= 1'b0;
         iss_wr = 1'b1;
@@ -381,21 +372,11 @@ task automatic cmd_read_next;
     end
 endtask
 
-// the next READ of a read-modify-write (the halves it changes)
-task automatic cmd_rmw_read_next;
-    begin
-        cmd_read_half({col_buf, (rmw_read_halfs == 2'b10) ? 1'b1 :
-                                (rmw_read_halfs == 2'b01) ? 1'b0 : rmw_issued[0]});
-        rmw_issued <= rmw_issued + 2'd1;
-    end
-endtask
-
 // a write's first command: the low half, or the high half alone
 task automatic write_first;
     begin
         cmd_write_half(!wr_halfs[0]);
         if (wr_halfs == 2'b11) begin
-            wr_step <= 1'b1;
             state   <= WRITE;
         end else begin
             busy_buf <= 1'b0;
@@ -427,34 +408,9 @@ task automatic accept_req(input [1:0] id, input [26:0] ad, input [31:0] dn, inpu
                           (bk_row[f_bi(ad, sdram_size)] == f_row(ad, sdram_size));
         busy_buf       <= 1'b1;
         state          <= OPEN;
-        req_rmw_buf    <= 1'b0;
 
         if (w) begin
-            if (!HAS_DQM && (bm == 4'b0011)) begin
-                wr_halfs <= 2'b01;
-            end else if (!HAS_DQM && (bm == 4'b1100)) begin
-                wr_halfs <= 2'b10;
-            end else if (!HAS_DQM && (bm != 4'b1111)) begin
-                req_rmw_buf  <= 1'b1;
-                rmw_issued   <= 2'd0;
-                rmw_received <= 2'd0;
-                rmw_old_data <= 32'd0;
-                if (bm[1:0] != 2'b00 && bm[3:2] == 2'b00) begin
-                    rmw_read_halfs  <= 2'b01;
-                    rmw_total_reads <= 2'd1;
-                    wr_halfs        <= 2'b01;
-                end else if (bm[3:2] != 2'b00 && bm[1:0] == 2'b00) begin
-                    rmw_read_halfs  <= 2'b10;
-                    rmw_total_reads <= 2'd1;
-                    wr_halfs        <= 2'b10;
-                end else begin
-                    rmw_read_halfs  <= 2'b11;
-                    rmw_total_reads <= 2'd2;
-                    wr_halfs        <= 2'b11;
-                end
-            end else begin
-                wr_halfs <= 2'b11;
-            end
+            wr_halfs        <= {|bm[3:2], |bm[1:0]};   // the halves with a byte to write
         end else begin
             reg [3:0] eff_burst;
             rd_col_base     <= f_col(ad, sdram_size);
@@ -533,52 +489,32 @@ always @(posedge clk) begin
 
     // a READ issued RD_LAT cycles ago: its half is in dq_r now
     if (rd_pipe[RD_LAT-1]) begin
-        if (state == RMW_READ) begin
-            automatic reg       half_sel;
-            automatic reg [31:0] old_word;
-            half_sel = (rmw_read_halfs == 2'b10) ? 1'b1 :
-                       (rmw_read_halfs == 2'b01) ? 1'b0 :
-                       rmw_received[0];
-            old_word = rmw_old_data;
-            if (!half_sel) old_word[15:0] = dq_r;
-            else           old_word[31:16] = dq_r;
-            rmw_old_data <= old_word;
-            rmw_received <= rmw_received + 2'd1;
-            if (rmw_received + 2'd1 == rmw_total_reads) begin
-                din_buf <= byte_merge(old_word, din_buf, be_buf);
-                be_buf  <= (wr_halfs == 2'b01) ? 4'b0011 :
-                           (wr_halfs == 2'b10) ? 4'b1100 : 4'b1111;
-                state   <= WRITE;      // the merged halves, in the open row
-                wr_step <= 1'b0;
-            end
+        automatic reg rd_last;
+        rd_last = 1'b0;
+        if (!rd_received[0]) begin
+            rd_lo16 <= dq_r;                  // low half
         end else begin
-            automatic reg rd_last;
-            rd_last = 1'b0;
-            if (!rd_received[0]) begin
-                rd_lo16 <= dq_r;                  // low half
-            end else begin
-                dout_word <= {dq_r, rd_lo16};     // high half completes a 32-bit word
-                data_resp_pulse <= 1'b1;
-                resp_id <= req_id_buf;
-                case (req_id_buf)
-                2'd0: dout_buf0 <= {dq_r, rd_lo16};
-                2'd1: dout_buf1 <= {dq_r, rd_lo16};
-                default: dout_buf2 <= {dq_r, rd_lo16};
-                endcase
-                if (rd_received + 5'd1 == rd_total_halfs) begin
-                    burst_done_pulse <= 1'b1;
-                    rd_last = 1'b1;
-                end
+            dout_word <= {dq_r, rd_lo16};     // high half completes a 32-bit word
+            data_resp_pulse <= 1'b1;
+            resp_id <= req_id_buf;
+            case (req_id_buf)
+            2'd0: dout_buf0 <= {dq_r, rd_lo16};
+            2'd1: dout_buf1 <= {dq_r, rd_lo16};
+            default: dout_buf2 <= {dq_r, rd_lo16};
+            endcase
+            if (rd_received + 5'd1 == rd_total_halfs) begin
+                burst_done_pulse <= 1'b1;
+                rd_last = 1'b1;
             end
-            rd_received <= rd_received + 5'd1;
-            if (rd_last) begin
-                busy_buf <= 1'b0;
-                state    <= IDLE;
-                // the next request is taken beside the last word (its commands come after: the
-                // bus is free by then); a refresh waits in IDLE
-                if (~nce && !(need_refresh && refresh_allowed) && new_req && acc_gap == 2'd2)
-                    accept_req(req_id, req_addr, req_din, req_be, req_wr, req_burst, req_wrap);
-            end
+        end
+        rd_received <= rd_received + 5'd1;
+        if (rd_last) begin
+            busy_buf <= 1'b0;
+            state    <= IDLE;
+            // the next request is taken beside the last word (its commands come after: the
+            // bus is free by then); a refresh waits in IDLE
+            if (~nce && !(need_refresh && refresh_allowed) && new_req && acc_gap == 2'd2)
+                accept_req(req_id, req_addr, req_din, req_be, req_wr, req_burst, req_wrap);
         end
     end
 
@@ -647,9 +583,6 @@ always @(posedge clk) begin
                 if (!req_wr_buf) begin
                     cmd_read_next();
                     state <= READ;
-                end else if (req_rmw_buf) begin
-                    cmd_rmw_read_next();
-                    state <= RMW_READ;
                 end else begin
                     write_first();
                 end
@@ -682,26 +615,14 @@ always @(posedge clk) begin
             cmd_read_next();
     end
 
-    // Boards without DQM read the halves a byte write changes, then write the merged ones.
-    RMW_READ: begin
-        if (rmw_issued < rmw_total_reads)
-            cmd_rmw_read_next();
-    end
-
-    // Write the selected 16-bit halves in the open row: the first one (from OPEN, or after the
-    // RMW's read), then the high half of a full write.
+    // The high half of a write that changes both halves (OPEN issued the low one, write_first).
     WRITE: begin
-        if (wr_step) begin
-            cmd_write_half(1'b1);
-            wr_step  <= 1'b0;
-            busy_buf <= 1'b0;
-            state    <= IDLE;
-            // No request is taken here: this is the second edge after this write's acceptance,
-            // when a requester may still show the accepted request (system.sv's boot copier
-            // holds it one more cycle after it saw ready). IDLE, next, is the third.
-        end else begin
-            write_first();
-        end
+        cmd_write_half(1'b1);
+        busy_buf <= 1'b0;
+        state    <= IDLE;
+        // No request is taken here: this is the second edge after this write's acceptance,
+        // when a requester may still show the accepted request (system.sv's boot copier
+        // holds it one more cycle after it saw ready). IDLE, next, is the third.
     end
 
     // Refresh: every open row precharged (tRAS / tWR kept), then AUTO REFRESH on each chip.
@@ -812,17 +733,10 @@ always @(posedge clk) begin
 
         cycle      <= 5'd0;
         refresh_cnt<= {REFRESH_CNT_W{1'b0}};
-        rmw_issued <= 2'd0;
-        rmw_received <= 2'd0;
-        rmw_total_reads <= 2'd0;
-        rmw_read_halfs <= 2'b00;
-        rmw_old_data <= 32'd0;
         wr_halfs <= 2'b11;
-        wr_step <= 1'b0;
         req_large_buf <= 1'b0;
         req_chip_buf <= 1'b0;
         req_wr_buf <= 1'b0;
-        req_rmw_buf <= 1'b0;
         init_chip <= 1'b0;
         bk_open <= 8'd0;
         rd_pipe <= {RD_LAT{1'b0}};

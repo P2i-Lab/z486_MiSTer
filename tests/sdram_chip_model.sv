@@ -16,6 +16,9 @@
 //   READ / WRITE with auto precharge (A10): the precharge starts one cycle after a READ,
 //        tWR after a WRITE, never before tRAS (tRAS lockout, as Alliance and Micron parts do);
 //   AUTO REFRESH: every bank idle; MODE REGISTER SET: every bank idle, burst length 1.
+// The byte masks are those of a MiSTer module: the chip's DQMH / DQML pins are wired to A12 / A11.
+// A WRITE leaves a masked byte as it was; a READ must not mask (with CL = 2 the mask seen with the
+// READ is the one that applies to its data).
 // The refresh gaps are measured (the longest one is in max_refresh_gap). Errors stop the run.
 `timescale 1ps/1ps
 module sdram_chip_model #(
@@ -62,6 +65,7 @@ bit     mode_set = 1'b0;
 longint last_ref = -1;
 longint max_refresh_gap = 0;
 longint n_act = 0, n_rd = 0, n_wr = 0, n_pre = 0, n_ref = 0;
+longint n_masked = 0;              // WRITEs with a byte masked
 int     errors = 0;
 
 logic        rd_v [CL + 1];
@@ -140,10 +144,14 @@ always @(posedge clk) begin
             fail($sformatf("%s bank %0d within tRCD of its ACT (%0d)", cmd == CMD_RD ? "READ" : "WRITE", ba, t_act[ba]));
         k = key(ba, row[ba], a[COL_BITS-1:0]);
         if (cmd == CMD_WR) begin
-            mem[k] = dq;
+            logic [15:0] old;
+            old = mem.exists(k) ? mem[k] : 16'h0000;
+            mem[k] = {a[12] ? old[15:8] : dq[15:8], a[11] ? old[7:0] : dq[7:0]};
             t_wr[ba] = cyc;
             n_wr++;
+            if (a[12:11] != 2'b00) n_masked++;
         end else begin
+            if (a[12:11] != 2'b00) fail("READ with a byte masked (A12 / A11 are DQMH / DQML)");
             rd_v[CL] = 1'b1;
             rd_d[CL] = mem.exists(k) ? mem[k] : 16'h0000;
             n_rd++;

@@ -1,5 +1,6 @@
 // tb_sdram_perf.sv - P2i Lab: src/memory/sdram.v at the production clock (85 MHz, the MiSTer
-// module wiring: no DQM, a 128 MB module = two 64 MB chips with complementary chip selects)
+// module wiring: the chips' DQMH / DQML on A12 / A11, a 128 MB module = two 64 MB chips with
+// complementary chip selects)
 // against two strict chip models (sdram_chip_model.sv: every SDRAM timing rule checked).
 //
 // +mode=0 (default): random traffic on the CPU port (0) and the DMA port (1): full, half and
@@ -297,8 +298,19 @@ initial begin
         run_pattern("sequential dword writes");
         pat_n = 0; for (int i = 0; i < 512; i++) pat_add(1, 27'h0110000 + 27'(4 * i), (i % 2) ? 4'b1100 : 4'b0011, 1);
         run_pattern("sequential half writes (0011 / 1100)");
-        pat_n = 0; for (int i = 0; i < 256; i++) pat_add(1, 27'h0120000 + 27'(4 * i), 4'b0001, 1);
-        run_pattern("sequential byte writes (RMW)");
+        pat_n = 0; for (int i = 0; i < 256; i++) pat_add(1, 27'h0120000 + 27'(4 * i), 4'b0001 << (i % 4), 1);
+        run_pattern("sequential byte writes");
+        pat_n = 0; for (int i = 0; i < 256; i++) pat_add(1, 27'h0128000 + 27'(4 * i), (i % 2) ? 4'b0111 : 4'b1110, 1);
+        run_pattern("sequential 3-byte writes (1110 / 0111)");
+        pat_n = 0; for (int i = 0; i < 256; i++) pat_add(1, 27'h012C000 + 27'(4 * i), 4'b0110, 1);
+        run_pattern("sequential 2-byte writes across the halves");
+        // the bytes next to the ones written must be as before: read all of it back
+        pat_n = 0; for (int i = 0; i < 64; i++) pat_add(0, 27'h0120000 + 27'(16 * i), 4'hF, 4);
+        run_pattern("the byte writes read back");
+        pat_n = 0; for (int i = 0; i < 64; i++) pat_add(0, 27'h0128000 + 27'(16 * i), 4'hF, 4);
+        run_pattern("the 3-byte writes read back");
+        pat_n = 0; for (int i = 0; i < 64; i++) pat_add(0, 27'h012C000 + 27'(16 * i), 4'hF, 4);
+        run_pattern("the 2-byte writes read back");
         pat_n = 0; for (int i = 0; i < 256; i++) begin
             pat_add(1, 27'h0130002 + 27'(4 * i) - 27'd2, 4'b1100, 1);
             pat_add(1, 27'h0130000 + 27'(4 * i) + 27'd4, 4'b0011, 1);
@@ -319,10 +331,10 @@ initial begin
         run_pattern("random-row line reads");
     end
 `ifndef TB_WRAPPER
-    $display("chip0: %0d ACT, %0d READ, %0d WRITE, %0d PRECHARGE, %0d REFRESH, longest refresh gap %0d cycles",
-             chip0.n_act, chip0.n_rd, chip0.n_wr, chip0.n_pre, chip0.n_ref, chip0.max_refresh_gap);
-    $display("chip1: %0d ACT, %0d READ, %0d WRITE, %0d PRECHARGE, %0d REFRESH, longest refresh gap %0d cycles",
-             chip1.n_act, chip1.n_rd, chip1.n_wr, chip1.n_pre, chip1.n_ref, chip1.max_refresh_gap);
+    $display("chip0: %0d ACT, %0d READ, %0d WRITE (%0d masked), %0d PRECHARGE, %0d REFRESH, longest refresh gap %0d cycles",
+             chip0.n_act, chip0.n_rd, chip0.n_wr, chip0.n_masked, chip0.n_pre, chip0.n_ref, chip0.max_refresh_gap);
+    $display("chip1: %0d ACT, %0d READ, %0d WRITE (%0d masked), %0d PRECHARGE, %0d REFRESH, longest refresh gap %0d cycles",
+             chip1.n_act, chip1.n_rd, chip1.n_wr, chip1.n_masked, chip1.n_pre, chip1.n_ref, chip1.max_refresh_gap);
 `else
     $display("sdram_hwsim: %0d cycles, %0d rules broken", dut.cyc, dut.n_rule);
 `endif
