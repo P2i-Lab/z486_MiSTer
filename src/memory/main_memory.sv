@@ -145,13 +145,14 @@ function automatic ram_request(input [31:13] a, input [1:0] size, input [1:0] ma
                   !(ENABLE_SHARED_MAILBOX && (a == 19'h67));
 endfunction
 wire   mem_valid_sel  = cpu_valid && !vga_rgn && !shared_rgn && !vga_busy && cpu_in_ram;
+// +p2i_ramsel_break=1..4 (simulation only, broken versions for the check): source N-1 is RAM. Declared
+// outside the generate block: Quartus 17 stops with an internal error on it inside.
+logic [3:0] ramsel_break_sim = 4'd0;
+// synthesis translate_off
+initial if (!$value$plusargs("p2i_ramsel_break=%d", ramsel_break_sim)) ramsel_break_sim = 4'd0;
+// synthesis translate_on
 generate
 if (SRC_DECODE) begin : g_ramsel
-    logic [3:0] ramsel_break_sim = 4'd0;
-    // synthesis translate_off
-    // +p2i_ramsel_break=1..4 (simulation only, broken versions for the check): source N-1 is RAM
-    initial if (!$value$plusargs("p2i_ramsel_break=%d", ramsel_break_sim)) ramsel_break_sim = 4'd0;
-    // synthesis translate_on
     wire [3:0] src_ram = {ram_request(cpu_src_a[75:57], ram_size, vga_mask, vga_cmp) || (ramsel_break_sim == 4'd4),
                           ram_request(cpu_src_a[56:38], ram_size, vga_mask, vga_cmp) || (ramsel_break_sim == 4'd3),
                           ram_request(cpu_src_a[37:19], ram_size, vga_mask, vga_cmp) || (ramsel_break_sim == 4'd2),
