@@ -16,7 +16,7 @@ module main_memory #(
 ) (
     input             clk,
     input             reset,
-    input      [31:0] cpu_addr,
+    input      [31:0] cpu_addr,         // before the BIOS mirror (cpu_mirror below)
     input      [31:0] cpu_din,
     output reg [31:0] cpu_dout,
     output            cpu_resp_valid,   // read data available (pulse)
@@ -111,19 +111,27 @@ function automatic ram_address_in_range(input [31:0] address, input [1:0] size);
                          ~|address[31:27];
 endfunction
 
+// P2i Lab (mirr, timing, 2026-12-16): the 256 KB at FFFC0000h show the BIOS copied at 00FC0000h
+// (system.sv's BIOS_MIRROR_BASE). system.sv used to change the address in front of this module: the
+// 14-bit test of the mirror stood in the path of every request, before the VGA and RAM decodes and
+// the SDRAM's bank select. A mirrored address has bits 23:18 set, as 00FC0000h has: only bits 31:24
+// change, and the decodes below are the same on the two addresses but for the RAM's range.
+wire cpu_mirror = &cpu_addr[31:18];
+wire cpu_in_ram = cpu_mirror || ram_address_in_range(cpu_addr, ram_size);
+
 // SDRAM path: pass through when not VGA region and VGA FSM is idle
-assign mem_addr       = cpu_addr;
+assign mem_addr       = {cpu_addr[31:24] & {8{!cpu_mirror}}, cpu_addr[23:0]};
 assign mem_din        = cpu_din;
 assign mem_be         = cpu_be;
 assign mem_burstcount = cpu_burstcount;
 assign mem_line_read  = cpu_line_read;
-assign mem_valid      = cpu_valid && !vga_rgn && !shared_rgn && !vga_busy && ram_address_in_range(cpu_addr, ram_size);
+assign mem_valid      = cpu_valid && !vga_rgn && !shared_rgn && !vga_busy && cpu_in_ram;
 assign mem_write      = cpu_write;
 
 // CPU acceptance: either SDRAM accepted or VGA accepted
 assign cpu_ready      = mem_ready | vga_accepted |
                         (cpu_valid && !vga_rgn && !lfb_rgn && !shared_rgn &&
-                         !ram_address_in_range(cpu_addr, ram_size) && state == IDLE);
+                         !cpu_in_ram && state == IDLE);
 assign cpu_resp_valid = mem_resp_valid | vga_dout_ready;
 assign cpu_dout       = vga_dout_ready ? vga_dout : mem_dout;
 assign cpu_line_dout = mem_line_dout;
@@ -252,7 +260,7 @@ always @(posedge clk) begin
                         end
                     end
                 end else if (cpu_valid && !cpu_write && !vga_rgn && !lfb_rgn &&
-                    !ram_address_in_range(cpu_addr, ram_size)) begin
+                    !cpu_in_ram) begin
                     vga_busy <= 1;
                     vga_bcnt <= cpu_burstcount == 0 ? 3'd1 : cpu_burstcount[2:0];
                     state <= UNMAPPED_READ;

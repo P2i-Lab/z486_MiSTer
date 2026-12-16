@@ -689,7 +689,8 @@ wire        dma_mem_ready;  // forward declaration (used in snoop_valid below)
 
 // Mux: during boot, the SD boot writer goes directly to main_memory; after
 // boot, CPU memory traffic reaches main_memory directly.
-assign mm_addr       = boot_done ? avm_address       : sd_avm_address;
+// P2i Lab (mirr): the CPU's address before the BIOS mirror, which main_memory applies itself
+assign mm_addr       = boot_done ? cpu_byte_addr_raw : sd_avm_address;
 assign mm_din        = boot_done ? avm_writedata     : sd_avm_writedata;
 assign mm_be         = boot_done ? avm_byteenable    : sd_avm_byteenable;
 assign mm_burstcount = boot_done ? cpu_burstcount    : 8'd1;

@@ -115,6 +115,20 @@ module tb_main_memory_svga #(parameter ENABLE_SHARED_MAILBOX = 0);
 
     // ---------------------------------------------------------------- helpers
 
+    // P2i Lab (mirr): a request shown between two clocks: does it go to the SDRAM, and where?
+    task automatic decode_check(input logic [31:0] address, input logic to_sdram,
+                                input logic [31:0] expected);
+        @(negedge clk);
+        cpu_addr = address;
+        cpu_write = 0;
+        cpu_valid = 1;
+        #1;
+        if (mem_valid !== to_sdram || (to_sdram && mem_addr !== expected))
+            $fatal(1, "address %08x, RAM size %0d: SDRAM request %b at %08x, expected %b at %08x",
+                   address, ram_size, mem_valid, mem_addr, to_sdram, expected);
+        cpu_valid = 0;
+    endtask
+
     // Present exactly one cycle in which the DDR3 reports !busy, `hold` cycles
     // after the request was accepted, then take busy away again and see whether
     // the read survived.
@@ -307,6 +321,24 @@ module tb_main_memory_svga #(parameter ENABLE_SHARED_MAILBOX = 0);
         @(negedge clk);
         cpu_valid = 0;
         $display("PASS: configured RAM size is enforced as a physical decode limit");
+
+        // P2i Lab (mirr): the last 256 KB of the address space show the BIOS at 00FC0000h, in RAM at
+        // every size; no other address above the RAM reaches it. (Looked at between two clocks.)
+        for (integer s = 0; s < 4; s++) begin
+            ram_size = 2'(s);
+            decode_check(32'hFFFC_0000, 1, 32'h00FC_0000);
+            decode_check(32'hFFFF_FFF0, 1, 32'h00FF_FFF0);
+            decode_check(32'hFFFE_1234 & ~32'd3, 1, 32'h00FE_1234 & ~32'd3);
+            decode_check(32'hFFFB_FFFC, 0, 0);
+            decode_check(32'hFEFC_0000, 0, 0);
+            decode_check(32'h7FFC_0000, 0, 0);
+            decode_check(32'h00FC_0000, 1, 32'h00FC_0000);
+            decode_check((32'h0100_0000 << s) - 4, 1, (32'h0100_0000 << s) - 4);
+            decode_check(32'h0100_0000 << s, 0, 0);
+            decode_check(32'h000A_0000, 0, 0);      // video memory
+        end
+        ram_size = 3;
+        $display("PASS: the BIOS mirror at FFFC0000h and the RAM's end, at the four sizes");
 
         // ------------------------------------------------------------------
         // F1 - the DDR3 read must be HELD until the slave is not busy in the

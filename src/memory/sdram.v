@@ -540,8 +540,11 @@ always @(posedge clk) begin
     // Audio DMA has a sample deadline; a sustained CPU stream must not starve
     // it. Arbitrate only in IDLE so an accepted CPU burst still completes.
     new_req = valid0 | valid1 | valid2;
+    // P2i Lab (reqid, timing, 2026-12-16): port 0 also when no port asks (nothing is taken then), so
+    // that with port 2 unused the address does not wait for valid0, which the CPU side decodes from
+    // that same address: the decode stood in front of the bank select of the early READ (accept_req).
     req_id  = valid1 ? 2'd1 :
-              valid0 ? 2'd0 : 2'd2;
+              (valid0 || !valid2) ? 2'd0 : 2'd2;
     case (req_id)
     2'd0: begin
         req_addr = addr0;
