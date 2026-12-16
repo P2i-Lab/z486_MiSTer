@@ -58,7 +58,19 @@ module tb_main_memory_svga #(parameter ENABLE_SHARED_MAILBOX = 0);
     logic [7:0] fb_ddram_burstcnt;
     logic fb_ddram_busy = 0;
 
-    main_memory #(.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX)) dut (.*);
+    // P2i Lab (ramsel): the request comes from one of the four sources, another one each time; the
+    // other three are not valid, at an address of the other kind (RAM or not)
+    logic [3:0]  cpu_src_v;
+    logic [75:0] cpu_src_a;
+    logic [1:0]  src_sel = 0;
+    always @(negedge cpu_valid) src_sel = src_sel + 2'd1;
+    always_comb
+        for (int k = 0; k < 4; k++) begin
+            cpu_src_v[k] = cpu_valid && (src_sel == 2'(k));
+            cpu_src_a[19*k +: 19] = (src_sel == 2'(k)) ? cpu_addr[31:13] : mem_valid ? 19'h50000 : 19'h00100;
+        end
+
+    main_memory #(.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX), .SRC_DECODE(1'b1)) dut (.*);
     logic [63:0] shared_mem [0:1023];
     wire shared_ddr = (fb_ddram_addr >= (32'h300ce000 >> 3)) &&
                       (fb_ddram_addr < (32'h300d0000 >> 3));

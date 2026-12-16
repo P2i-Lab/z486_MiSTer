@@ -511,6 +511,7 @@ ARCHITECTURE rtl OF ascal IS
 	SIGNAL o_lex0,o_lex1,o_lex2,o_lex3       : std_logic;
 	SIGNAL o_wr : unsigned(3 DOWNTO 0);
 	SIGNAL o_hcpt,o_vcpt,o_vcpt_pre,o_vcpt_pre2,o_vcpt_pre3,o_vcpt2 : uint12;
+	SIGNAL o_vlast : boolean;                        -- P2i Lab
 	SIGNAL o_ihsize,o_ihsizem,o_ivsize : uint12;
 	SIGNAL o_ihsize_temp, o_ihsize_temp2 : natural RANGE 0 TO 32767;
 
@@ -1016,6 +1017,10 @@ ARCHITECTURE rtl OF ascal IS
 	TYPE type_poly_t IS RECORD
 		r0,r1,b0,b1,g0,g1 : signed(26 DOWNTO 0);
 	END RECORD;
+	-- P2i Lab: the sum of the filter before its bound
+	TYPE type_poly_s IS RECORD
+		r,g,b : unsigned(18 DOWNTO 0);
+	END RECORD;
 
 	SIGNAL o_h_poly_mem : arr_uv40(0 TO 2**FRAC-1);
 	SIGNAL o_v_poly_mem : arr_uv40(0 TO 2**FRAC-1);
@@ -1029,10 +1034,11 @@ ARCHITECTURE rtl OF ascal IS
 	SIGNAL o_poly_phase_a, o_poly_phase_a2, o_poly_phase_a3 : poly_phase_t;
 	SIGNAL o_poly_phase_b,o_poly_phase_b2,o_poly_phase_b3 : poly_phase_t;
 	SIGNAL o_v_poly_phase, o_v_poly_phase2, o_h_poly_phase, o_poly_phase, o_poly_phase1 : poly_phase_interp_t;
-	SIGNAL o_v_poly_pix, o_h_poly_pix, o_h_lum_pix, o_v_lum_pix : type_pix;
+	SIGNAL o_h_lum_pix, o_v_lum_pix : type_pix;
 	SIGNAL o_poly_lum, o_poly_lum1 : unsigned(7 DOWNTO 0);
 	SIGNAL o_poly_lerp_ta, o_poly_lerp_tb : signed(9 DOWNTO 0);
 	SIGNAL o_h_poly_t,o_h_poly_t2,o_v_poly_t   : type_poly_t;
+	SIGNAL o_h_poly_s,o_v_poly_s : type_poly_s;      -- P2i Lab
 
 	SIGNAL o_v_poly_adaptive, o_h_poly_adaptive, o_v_poly_use_adaptive, o_h_poly_use_adaptive : std_logic;
 	SIGNAL poly_wr_mode : std_logic_vector(2 DOWNTO 0);
@@ -1070,12 +1076,25 @@ ARCHITECTURE rtl OF ascal IS
 		RETURN t;
 	END FUNCTION;
 
-	FUNCTION poly_final(t : type_poly_t) RETURN type_pix IS
+	-- P2i Lab (timing, 2026-12-16): the filter's last sum and its bound were one step (poly_final),
+	-- the longest one of the HDMI clock, between a DSP block and a register that the next step only
+	-- selected. The sum is registered (o_h_poly_s, o_v_poly_s) and the next step bounds it as it
+	-- selects it: the same pixels in the same cycles.
+	FUNCTION poly_sum(t : type_poly_t) RETURN type_poly_s IS
+		VARIABLE s : type_poly_s;
+	BEGIN
+		s.r:=unsigned(t.r0(26 DOWNTO 8)+t.r1(26 DOWNTO 8));
+		s.g:=unsigned(t.g0(26 DOWNTO 8)+t.g1(26 DOWNTO 8));
+		s.b:=unsigned(t.b0(26 DOWNTO 8)+t.b1(26 DOWNTO 8));
+		RETURN s;
+	END FUNCTION;
+
+	FUNCTION poly_bound(s : type_poly_s) RETURN type_pix IS
 		VARIABLE p : type_pix;
 	BEGIN
-		p.r:=bound(unsigned(t.r0(26 DOWNTO 8)+t.r1(26 DOWNTO 8)),15);
-		p.g:=bound(unsigned(t.g0(26 DOWNTO 8)+t.g1(26 DOWNTO 8)),15);
-		p.b:=bound(unsigned(t.b0(26 DOWNTO 8)+t.b1(26 DOWNTO 8)),15);
+		p.r:=bound(s.r,15);
+		p.g:=bound(s.g,15);
+		p.b:=bound(s.b,15);
 		RETURN p;
 	END FUNCTION;
 
@@ -2680,8 +2699,8 @@ BEGIN
 			-- C9 : Apply Polyphase
 			o_h_poly_t<=poly_calc(o_h_poly_phase,o_hpixq(8));
 
-			-- C10 : Sum and bound
-			o_h_poly_pix<=poly_final(o_h_poly_t);
+			-- C10 : Sum (P2i Lab: bounded in C11)
+			o_h_poly_s<=poly_sum(o_h_poly_t);
 
 			-- C11 : Select interpoler ----------------------------
 			o_wadl<=o_dcptv(14);
@@ -2691,7 +2710,7 @@ BEGIN
 			CASE o_hmode(2 DOWNTO 0) IS
 				WHEN "000"  => -- Nearest
 					IF MASK(MASK_NEAREST)='1' THEN
-						o_ldw<=o_h_poly_pix;
+						o_ldw<=poly_bound(o_h_poly_s);
 				 END IF;
 				WHEN "001" | "010" => -- Bilinear | Sharp Bilinear
 					IF MASK(MASK_BILINEAR)='1' OR
@@ -2704,7 +2723,7 @@ BEGIN
 					END IF;
 				WHEN OTHERS => -- PolyPhase
 					IF MASK(MASK_POLY)='1' THEN
-						o_ldw<=o_h_poly_pix;
+						o_ldw<=poly_bound(o_h_poly_s);
 					END IF;
 			END CASE;
 			------------------------------------------------------
@@ -2769,7 +2788,7 @@ BEGIN
 						o_vcpt_sync <= o_vcpt_sync+1;
 					END IF;
 
-					IF o_vcpt_pre3+1>=o_vtotal THEN
+					IF o_vlast THEN -- P2i Lab: o_vcpt_pre3+1>=o_vtotal
 						o_vcpt_pre3<=0;
 					ELSIF o_vrr_sync2 THEN
 						o_vcpt_pre3<=o_vsstart;
@@ -2807,6 +2826,10 @@ BEGIN
 					o_end(2)<='0';
 				END IF;
 			END IF;
+
+			-- P2i Lab (timing, 2026-12-16): compared apart: the line counter only moves at the end
+			-- of a line, and the next end of a line comes o_htotal pixels later.
+			o_vlast<=(o_vcpt_pre3+1>=o_vtotal);
 
 			o_vcpt_sync2<=o_vcpt_sync;
 			o_vrr_min<=(o_vcpt_sync2<o_vtotal);
@@ -2964,8 +2987,8 @@ BEGIN
 				-- C10 : Apply polyphase
 				o_v_poly_t<=poly_calc(o_v_poly_phase,o_vpixq);
 
-				-- C11 : Bound
-				o_v_poly_pix<=poly_final(o_v_poly_t);
+				-- C11 : Sum (P2i Lab: bounded in C12)
+				o_v_poly_s<=poly_sum(o_v_poly_t);
 
 				-- CYCLE 12 -----------------------------------------
 				o_hs<=o_hsv(11);
@@ -2980,9 +3003,9 @@ BEGIN
 				CASE o_vmode(2 DOWNTO 0) IS
 					WHEN "000" => -- Nearest
 						IF MASK(MASK_NEAREST)='1' THEN
-							o_r<=o_v_poly_pix.r;
-							o_g<=o_v_poly_pix.g;
-							o_b<=o_v_poly_pix.b;
+							o_r<=bound(o_v_poly_s.r,15);
+							o_g<=bound(o_v_poly_s.g,15);
+							o_b<=bound(o_v_poly_s.b,15);
 						END IF;
 					WHEN "001" | "010" => -- Bilinear | Sharp Bilinear
 						IF MASK(MASK_BILINEAR)='1' OR
@@ -3000,9 +3023,9 @@ BEGIN
 
 					WHEN OTHERS => -- Polyphase
 						IF MASK(MASK_POLY)='1' THEN
-							o_r<=o_v_poly_pix.r;
-							o_g<=o_v_poly_pix.g;
-							o_b<=o_v_poly_pix.b;
+							o_r<=bound(o_v_poly_s.r,15);
+							o_g<=bound(o_v_poly_s.g,15);
+							o_b<=bound(o_v_poly_s.b,15);
 						END IF;
 				END CASE;
 

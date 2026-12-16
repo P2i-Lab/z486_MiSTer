@@ -510,6 +510,8 @@ wire  [1:0] video_write_mode;
 wire [31:0] dma_snoop_addr;
 wire        dma_snoop_valid;
 wire        cpu_triple_fault_reset;
+wire  [2:0]  cpu_src_v;                 // P2i Lab (ramsel): the CPU request's sources
+wire [31:13] cpu_src_x, cpu_src_d, cpu_src_i;
 
 z486 #(
     .PROTECT_UMA_ROM(1),
@@ -530,6 +532,10 @@ z486 #(
     .be                (cpu_be),
     .burstcount        (cpu_burstcount),
     .line_read         (cpu_line_read),
+    .req_src_v         (cpu_src_v),     // P2i Lab (ramsel)
+    .req_src_x         (cpu_src_x),
+    .req_src_d         (cpu_src_d),
+    .req_src_i         (cpu_src_i),
     .din               (cpu_din_z),
     .line_din          (cpu_line_din),
     .dout              (cpu_dout_z),
@@ -697,6 +703,17 @@ assign mm_burstcount = boot_done ? cpu_burstcount    : 8'd1;
 assign mm_line_read  = boot_done ? avm_line_read     : 1'b0;
 assign mm_valid      = boot_done ? avm_valid         : sd_avm_write;
 assign mm_write      = boot_done ? avm_write         : 1'b1;
+// P2i Lab (ramsel): mm_valid and mm_addr before the select of the request's source, for
+// main_memory's decode: the CPU's three sources (none is valid when its address is the Voodoo's,
+// after the BIOS mirror as in cpu_zsst_hit) and the boot writer
+function src_not_zsst(input [31:13] a, input en, input [31:24] bar);
+    src_not_zsst = !(ENABLE_VOODOO && en && (((&a[31:18]) ? 8'h00 : a[31:24]) == bar));
+endfunction
+wire  [3:0] mm_src_v = {!boot_done && sd_avm_write,
+                        boot_done && cpu_src_v[2] && src_not_zsst(cpu_src_i, zsst_pci_memory_enable, zsst_pci_bar0_base[31:24]),
+                        boot_done && cpu_src_v[1] && src_not_zsst(cpu_src_d, zsst_pci_memory_enable, zsst_pci_bar0_base[31:24]),
+                        boot_done && cpu_src_v[0] && src_not_zsst(cpu_src_x, zsst_pci_memory_enable, zsst_pci_bar0_base[31:24])};
+wire [75:0] mm_src_a = {sd_avm_address[31:13], cpu_src_i, cpu_src_d, cpu_src_x};
 
 // SVGA framebuffer: enable + DDR3 write port (from main_memory, muxed onto ddram below).
 // fb_en = ET4000 linear hi-depth (8/16/24/32bpp), i.e. ~PELWIDTH & depth>0.
@@ -709,7 +726,7 @@ wire        fb_ddram_rd;
 wire  [7:0] fb_ddram_burstcnt;
 
 // Main memory (SDRAM + VGA hole)
-main_memory #(.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX)) main_memory (
+main_memory #(.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX), .SRC_DECODE(1'b1)) main_memory (
     .clk               (clk_sys),
     .reset             (reset),
 
@@ -724,6 +741,8 @@ main_memory #(.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX)) main_memory (
     .cpu_line_read     (mm_line_read),
     .cpu_ready         (mm_ready),
     .cpu_valid         (mm_valid),
+    .cpu_src_v         (mm_src_v),      // P2i Lab (ramsel)
+    .cpu_src_a         (mm_src_a),
     .cpu_write         (mm_write),
     .ram_size          (ram_size),
 

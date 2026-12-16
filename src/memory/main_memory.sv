@@ -9,10 +9,16 @@ module main_memory #(
     // apart: 5 clocks a dword instead of 9. The Fast core takes 1; the 486 core keeps the
     // original pace. tests/tb_vga_byte_clock.sv checks that both give the same planes.
 `ifdef P2I_CORE_FAST
-    parameter bit VGA_BYTE_A_CLOCK = 1'b1
+    parameter bit VGA_BYTE_A_CLOCK = 1'b1,
 `else
-    parameter bit VGA_BYTE_A_CLOCK = 1'b0
+    parameter bit VGA_BYTE_A_CLOCK = 1'b0,
 `endif
+    // P2i Lab (ramsel, timing, 2026-12-16): 1 = the request's sources come in apart (cpu_src_v,
+    // cpu_src_a): each address is decoded on its own and mem_valid selects the results. The decode of
+    // the selected address (cpu_addr) stood between the CPU's request registers and the SDRAM's
+    // first READ command, the longest path of the memory side. Same value in every cycle ("P2I
+    // RAMSEL MISMATCH"); 0: from cpu_addr, as before (the benches that drive cpu_addr alone).
+    parameter bit SRC_DECODE = 1'b0
 ) (
     input             clk,
     input             reset,
@@ -27,6 +33,9 @@ module main_memory #(
     input             cpu_line_read,    // complete cache-line request
     output            cpu_ready,        // accepted this cycle
     input             cpu_valid,        // request valid
+    // P2i Lab (ramsel): the sources of cpu_valid and cpu_addr; at most one valid at a time
+    input      [3:0]  cpu_src_v,
+    input     [75:0]  cpu_src_a,        // four addresses, bits 31:13 of each
     input             cpu_write,        // 1=write, 0=read
     input      [1:0]  ram_size,         // 0/1/2/3 = 16/32/64/128MB
 
@@ -84,6 +93,8 @@ module main_memory #(
 
 reg vga_busy;
 assign vga_busy_o = vga_busy;
+reg   [1:0] vga_mask;
+reg   [1:0] vga_cmp;
 reg vga_dout_ready;
 reg [31:0] vga_dout;
 reg vga_accepted;
@@ -95,6 +106,8 @@ reg [7:0] shared_read_left;
 wire shared_rgn = ENABLE_SHARED_MAILBOX && (cpu_addr[31:13] == 19'h67);
 wire shared_unlock = cpu_write && (cpu_addr[12:0] == 13'd0) &&
                      (&cpu_be[1:0]) && (cpu_din[15:0] == 16'ha345);
+// = 0xA0000-0xBFFFF (VGA: exact region depends on VGA_MODE)
+wire vga_rgn = (cpu_addr[31:17] == 'h5) && ((cpu_addr[16:15] & vga_mask) == vga_cmp);
 // = 0x0F800000-0x0FBFFFFF: SVGA linear framebuffer, the DDR3 framebuffer
 // itself (as ao486, whose CPU address 248 MB is DDR3 0x3F800000). UniVBE
 // finds it there and reports the ET4000/W32 linear aperture at 248 MB; without
@@ -125,7 +138,36 @@ assign mem_din        = cpu_din;
 assign mem_be         = cpu_be;
 assign mem_burstcount = cpu_burstcount;
 assign mem_line_read  = cpu_line_read;
-assign mem_valid      = cpu_valid && !vga_rgn && !shared_rgn && !vga_busy && cpu_in_ram;
+// (ramsel) cpu_in_ram, vga_rgn and shared_rgn of one source (bits 31:13 are enough)
+function automatic ram_request(input [31:13] a, input [1:0] size, input [1:0] mask, input [1:0] cmp);
+    ram_request = ((&a[31:18]) || ram_address_in_range({a, 13'd0}, size)) &&
+                  !((a[31:17] == 15'h5) && ((a[16:15] & mask) == cmp)) &&
+                  !(ENABLE_SHARED_MAILBOX && (a == 19'h67));
+endfunction
+wire   mem_valid_sel  = cpu_valid && !vga_rgn && !shared_rgn && !vga_busy && cpu_in_ram;
+generate
+if (SRC_DECODE) begin : g_ramsel
+    logic [3:0] ramsel_break_sim = 4'd0;
+    // synthesis translate_off
+    // +p2i_ramsel_break=1..4 (simulation only, broken versions for the check): source N-1 is RAM
+    initial if (!$value$plusargs("p2i_ramsel_break=%d", ramsel_break_sim)) ramsel_break_sim = 4'd0;
+    // synthesis translate_on
+    wire [3:0] src_ram;
+    for (genvar k = 0; k < 4; k = k + 1) begin : g_src
+        assign src_ram[k] = ram_request(cpu_src_a[19*k +: 19], ram_size, vga_mask, vga_cmp) ||
+                            (ramsel_break_sim == (k + 1));
+    end
+    assign mem_valid = |(cpu_src_v & src_ram) && !vga_busy;
+    // synthesis translate_off
+    always @(posedge clk)
+        if (!reset && (mem_valid !== mem_valid_sel))
+            $fatal(1, "P2I RAMSEL MISMATCH: request %b from the sources (%b, RAM %b), %b from the bus (address %08x)",
+                   mem_valid, cpu_src_v, src_ram, mem_valid_sel, cpu_addr);
+    // synthesis translate_on
+end else begin : g_addrsel
+    assign mem_valid = mem_valid_sel;
+end
+endgenerate
 assign mem_write      = cpu_write;
 
 // CPU acceptance: either SDRAM accepted or VGA accepted
@@ -168,15 +210,10 @@ function automatic [31:0] framebuffer_byte_address(input [5:0] bank);
           cpu_be[0] ? 2'd0 : cpu_be[1] ? 2'd1 : cpu_be[2] ? 2'd2 : 2'd3, 2'b00});
 endfunction
 
-reg   [1:0] vga_mask;
-reg   [1:0] vga_cmp;
 reg   [3:0] vga_be;
 reg   [2:0] vga_bcnt;
 reg   [31:0] vga_data;
 reg   [1:0] vga_bank;
-
-// = 0xA0000-0xBFFFF (VGA: exact region depends on VGA_MODE)
-wire vga_rgn = (cpu_addr[31:17] == 'h5) && ((cpu_addr[16:15] & vga_mask) == vga_cmp);
 
 always @(posedge clk) begin
     if (reset) begin
