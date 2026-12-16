@@ -152,11 +152,10 @@ if (SRC_DECODE) begin : g_ramsel
     // +p2i_ramsel_break=1..4 (simulation only, broken versions for the check): source N-1 is RAM
     initial if (!$value$plusargs("p2i_ramsel_break=%d", ramsel_break_sim)) ramsel_break_sim = 4'd0;
     // synthesis translate_on
-    wire [3:0] src_ram;
-    for (genvar k = 0; k < 4; k = k + 1) begin : g_src
-        assign src_ram[k] = ram_request(cpu_src_a[19*k +: 19], ram_size, vga_mask, vga_cmp) ||
-                            (ramsel_break_sim == (k + 1));
-    end
+    wire [3:0] src_ram = {ram_request(cpu_src_a[75:57], ram_size, vga_mask, vga_cmp) || (ramsel_break_sim == 4'd4),
+                          ram_request(cpu_src_a[56:38], ram_size, vga_mask, vga_cmp) || (ramsel_break_sim == 4'd3),
+                          ram_request(cpu_src_a[37:19], ram_size, vga_mask, vga_cmp) || (ramsel_break_sim == 4'd2),
+                          ram_request(cpu_src_a[18:0],  ram_size, vga_mask, vga_cmp) || (ramsel_break_sim == 4'd1)};
     assign mem_valid = |(cpu_src_v & src_ram) && !vga_busy;
     // synthesis translate_off
     always @(posedge clk)

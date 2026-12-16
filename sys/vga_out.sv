@@ -22,8 +22,9 @@ module vga_out
 // the HDMI clock (148.5 MHz in the timing analysis), and the YPbPr adders below were fed straight from the OSD's
 // data-enable register (it blanks the 24 colour wires), across the chip: 6.2 ns of data delay in the 6.73 ns cycle,
 // -0.126 ns in z486fast15 seed 7. Colours and syncs all take one clock more, so the picture does not move.
-reg [23:0] din0;
-reg        hsync0, vsync0, csync0, de0;
+// (registers, not a shift register in a memory block: see osd.v)
+(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [23:0] din0;
+(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg        hsync0, vsync0, csync0, de0;
 always @(posedge clk) begin
 	din0   <= din;
 	hsync0 <= hsync;
@@ -44,15 +45,15 @@ wire [7:0] blue  = din0[7:0];
 // Pr = 128 + 0.500*R - 0.418*G - 0.082*B (Pr =  0.500*R - 0.419*G - 0.081*B)
 
 reg  [7:0] y, pb, pr;
-reg [23:0] rgb;
+(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [23:0] rgb;
 always @(posedge clk) begin
 	reg [18:0] y_1r, pb_1r, pr_1r;
 	reg [18:0] y_1g, pb_1g, pr_1g;
 	reg [18:0] y_1b, pb_1b, pr_1b;
 	reg [18:0] y_2, pb_2, pr_2;
-	reg [23:0] din1, din2;
-	reg hsync2, vsync2, csync2, de2;
-	reg hsync1, vsync1, csync1, de1;
+	(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [23:0] din1, din2;
+	(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg hsync2, vsync2, csync2, de2;
+	(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg hsync1, vsync1, csync1, de1;
 
 	y_1r <= {red, 6'd0} + {red, 3'd0} + {red, 2'd0} + red;
 	pb_1r <= 19'd32768 - ({red, 5'd0} + {red, 3'd0} + {red, 1'd0});

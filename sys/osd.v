@@ -168,8 +168,14 @@ always @(posedge clk_video) begin
 	reg  [1:0] osd_en;
 	reg        f1;
 	reg        half;
+	reg        new_frame;
 
 	if(ce_pix) begin
+
+		// P2i Lab (timing): h_cnt > 4 * dsp_width, the blanking between two pictures, worked out a pixel ahead: the 24-bit
+		// comparison stood before f1, multiscan and osd_en at the rising edge of de. Same value there: h_cnt has only
+		// counted since the edge before, and dsp_width was set at the falling edge.
+		new_frame <= (h_cnt >= {dsp_width, 2'b00});
 
 		deD <= de_in;
 		if(~&h_cnt) h_cnt <= h_cnt + 1'd1;
@@ -198,7 +204,7 @@ always @(posedge clk_video) begin
 			v_cnt <= v_cnt + 1'd1;
 			h_osd_start <= info ? (rot[0] ? infoy : infox) : (((dsp_width - osd_w)>>1) - 2'd2);
 
-			if(h_cnt > {dsp_width, 2'b00}) begin
+			if(new_frame) begin
 				v_cnt <= 1;
 				f1 <= ~f1; // skip every other frame for interlace compatibility.
 				if(~f1) begin
@@ -254,15 +260,18 @@ always @(posedge clk_video) begin
 	end
 end
 
-reg [23:0] rdout;
+// P2i Lab (timing): the delay line stays in registers: Quartus put it in a memory block, whose output is 2 ns late at the
+// HDMI clock (148.5 MHz), whatever reads it.
+(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [23:0] rdout;
 assign dout = rdout;
 
 always @(posedge clk_video) begin
-	reg [23:0] ordout1, nrdout1, rdout2, rdout3;
-	reg de1,de2,de3;
+	reg [23:0] ordout1, nrdout1;
+	(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [23:0] rdout2, rdout3;
+	(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg de1,de2,de3;
 	reg osd_mux;
-	reg vs1,vs2,vs3;
-	reg hs1,hs2,hs3;
+	(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg vs1,vs2,vs3;
+	(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg hs1,hs2,hs3;
 
 	nrdout1 <= din;
 	ordout1 <= {{osd_pixel, osd_pixel, OSD_COLOR[2], din[23:19]},// 23:16

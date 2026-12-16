@@ -512,6 +512,7 @@ ARCHITECTURE rtl OF ascal IS
 	SIGNAL o_wr : unsigned(3 DOWNTO 0);
 	SIGNAL o_hcpt,o_vcpt,o_vcpt_pre,o_vcpt_pre2,o_vcpt_pre3,o_vcpt2 : uint12;
 	SIGNAL o_vlast : boolean;                        -- P2i Lab
+	SIGNAL o_hlast : boolean;                        -- P2i Lab
 	SIGNAL o_ihsize,o_ihsizem,o_ivsize : uint12;
 	SIGNAL o_ihsize_temp, o_ihsize_temp2 : natural RANGE 0 TO 32767;
 
@@ -2779,10 +2780,15 @@ BEGIN
 
 			IF o_ce='1' THEN
 				-- Output pixels count
-				IF o_hcpt+1<o_htotal THEN
+				-- P2i Lab (timing, 2026-12-16): o_hlast is o_hcpt+1>=o_htotal, worked out a pixel
+				-- ahead: that comparison stood before the line counters. (A change of o_htotal is
+				-- seen a pixel later.)
+				o_hlast<=(o_hcpt+2>=o_htotal);
+				IF NOT o_hlast THEN
 					o_hcpt<=(o_hcpt+1) MOD 4096;
 				ELSE
 					o_hcpt<=0;
+					o_hlast<=(1>=o_htotal);
 
 					IF o_vcpt_sync /= 4095 THEN
 						o_vcpt_sync <= o_vcpt_sync+1;

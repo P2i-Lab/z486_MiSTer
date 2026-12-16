@@ -1312,7 +1312,9 @@ always @(posedge hdmi_tx_clk) begin
 
 	reg hs,vs,de;
 	reg [23:0] d;
-	
+	(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg hs1,vs1,de1;
+	(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [23:0] d1;
+
 	hdmi_dv_data <= dv_data;
 	hdmi_dv_hs   <= dv_hs;
 	hdmi_dv_vs   <= dv_vs;
@@ -1330,10 +1332,17 @@ always @(posedge hdmi_tx_clk) begin
 	d  <= hdmi_dv_data;
 `endif
 
-	hdmi_out_hs <= hs;
-	hdmi_out_vs <= vs;
-	hdmi_out_de <= de;
-	hdmi_out_d  <= d;
+	// P2i Lab (timing): one more register before the pins' own registers, at the edge of the chip: the way from the OSD
+	// to them took the whole 6.73 ns cycle in some compiles. Colours, syncs and data enable all come one clock later.
+	hs1 <= hs;
+	vs1 <= vs;
+	de1 <= de;
+	d1  <= d;
+
+	hdmi_out_hs <= hs1;
+	hdmi_out_vs <= vs1;
+	hdmi_out_de <= de1;
+	hdmi_out_d  <= d1;
 end
 
 assign HDMI_TX_HS = hdmi_out_hs;
@@ -1475,16 +1484,28 @@ reg  [39:0] PhaseInc;
 	wire [23:0] vgas_o;
 	wire vgas_hs, vgas_vs, vgas_cs, vgas_de;
 	`ifndef MISTER_DEBUG_NOHDMI
+		// P2i Lab (timing): registered before the blanking: the OSD's data enable drove the 24 gates across the chip.
+		// Colours and syncs all come one clock later.
+		(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [23:0] vgas_i;
+		(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg        vgas_i_hs, vgas_i_vs, vgas_i_cs, vgas_i_de;
+		always @(posedge clk_hdmi) begin
+			vgas_i    <= hdmi_data_osd;
+			vgas_i_hs <= hdmi_hs_osd;
+			vgas_i_vs <= hdmi_vs_osd;
+			vgas_i_cs <= hdmi_cs_osd;
+			vgas_i_de <= hdmi_de_osd;
+		end
+
 		vga_out vga_scaler_out
 		(
 			.clk(clk_hdmi),
 			.ypbpr_en(ypbpr_en),
-			.hsync(hdmi_hs_osd),
-			.vsync(hdmi_vs_osd),
-			.csync(hdmi_cs_osd),
-			.de(hdmi_de_osd),
+			.hsync(vgas_i_hs),
+			.vsync(vgas_i_vs),
+			.csync(vgas_i_cs),
+			.de(vgas_i_de),
 			.dout(vgas_o),
-			.din({24{hdmi_de_osd}} & hdmi_data_osd),
+			.din({24{vgas_i_de}} & vgas_i),
 			.hsync_o(vgas_hs),
 			.vsync_o(vgas_vs),
 			.csync_o(vgas_cs),
