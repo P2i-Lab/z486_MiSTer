@@ -44,7 +44,28 @@ module sdram
     parameter         FREQ = 64_800_000,
     parameter         HAS_DQM = 1'b1,     // 0: MiSTer modules, the chips' DQM pins are wired to A12 / A11
     parameter         FAST_GRADE = 1'b1,  // 1: Alliance -6 speed grade, 0: -7 speed grade
-    parameter         BANK_INTERLEAVE = 1'b1
+    parameter         BANK_INTERLEAVE = 1'b1,
+    // P2i Lab (fastrd): 1 = a read costs two cycles less. Its first READ command goes to the pins
+    // with the request's acceptance when its bank has a row open (the rows are compared beside it:
+    // another row's half is dropped), and a dword is answered in the cycle its high half is in
+    // dq_r instead of the one after. The Fast core takes 1; the 486 core keeps the former timing.
+`ifdef P2I_CORE_FAST
+    parameter bit     FAST_READ = 1'b1,
+`else
+    parameter bit     FAST_READ = 1'b0,
+`endif
+    // P2i Lab (bankx): 1 = on a 64/128MB module each bank bit, and on a 128MB one the chip too, is
+    // an XOR of one of the three address bits just above the columns and of three bits of the row.
+    // With the plain split two streams a multiple of 8 KB apart (a copy's source and destination,
+    // a program's code and its data) share a bank and close each other's row at every change, and
+    // a 128MB module keeps only four rows open below 64 MB, where every program of today lives.
+    // The row holds every bit the XORs use, so each address keeps a place of its own. Nothing
+    // outside the controller sees the split. The 486 core keeps the former one.
+`ifdef P2I_CORE_FAST
+    parameter bit     BANK_HASH = 1'b1
+`else
+    parameter bit     BANK_HASH = 1'b0
+`endif
 )
 (
     // SDRAM side interface (16-bit data bus)
@@ -198,6 +219,31 @@ assign ready0 = ready_pulse[0];
 assign ready1 = ready_pulse[1];
 assign ready2 = ready_pulse[2];
 
+// P2i Lab (fastrd): +p2i_fastrd_off (simulation) keeps the former read timing.
+// +p2i_fastrd_break=1 (simulation only, a broken version): another row's half is not dropped.
+logic       fastrd_off_sim = 1'b0;
+logic [3:0] fastrd_break_sim = 4'd0;
+// synthesis translate_off
+initial begin
+    if ($test$plusargs("p2i_fastrd_off")) fastrd_off_sim = 1'b1;
+    if (!$value$plusargs("p2i_fastrd_break=%d", fastrd_break_sim)) fastrd_break_sim = 4'd0;
+end
+// synthesis translate_on
+wire fastrd = FAST_READ && !fastrd_off_sim;
+
+// P2i Lab (bankx): +p2i_bankx_off (simulation) keeps the plain split (sdram_hwsim.v reads it too).
+// +p2i_bankx_break=1 (simulation only, a broken version): the early READ goes to the plain split's
+// chip.
+logic       bankx_off_sim = 1'b0;
+logic [3:0] bankx_break_sim = 4'd0;
+// synthesis translate_off
+initial begin
+    if ($test$plusargs("p2i_bankx_off")) bankx_off_sim = 1'b1;
+    if (!$value$plusargs("p2i_bankx_break=%d", bankx_break_sim)) bankx_break_sim = 4'd0;
+end
+// synthesis translate_on
+wire bankx = BANK_HASH && BANK_INTERLEAVE && !bankx_off_sim;
+
 // Read data path
 reg  [31:0] dout_buf0;             // holds last completed word per port
 reg  [31:0] dout_buf1;
@@ -208,13 +254,20 @@ reg  [1:0]  req_id_buf;
 reg  [1:0]  resp_id;               // the port of that word (the next request may be taken
                                    // on the edge the last word is: req_id_buf is then its)
 
-assign resp_valid0 = (resp_id == 2'd0) ? data_resp_pulse : 1'b0;
-assign resp_valid1 = (resp_id == 2'd1) ? data_resp_pulse : 1'b0;
-assign resp_valid2 = (resp_id == 2'd2) ? data_resp_pulse : 1'b0;
+// (fastrd) the dword completed in this cycle: its high half is in dq_r, its low half in rd_lo16,
+// and req_id_buf is still its port (a request taken beside the last word changes it on this edge).
+// The data is the requester's in that cycle only.
+wire        word_now;
+assign resp_valid0 = fastrd ? (word_now && req_id_buf == 2'd0) :
+                     (resp_id == 2'd0) ? data_resp_pulse : 1'b0;
+assign resp_valid1 = fastrd ? (word_now && req_id_buf == 2'd1) :
+                     (resp_id == 2'd1) ? data_resp_pulse : 1'b0;
+assign resp_valid2 = fastrd ? (word_now && req_id_buf == 2'd2) :
+                     (resp_id == 2'd2) ? data_resp_pulse : 1'b0;
 
-assign dout0  = resp_valid0 ? dout_word : dout_buf0;
-assign dout1  = resp_valid1 ? dout_word : dout_buf1;
-assign dout2  = resp_valid2 ? dout_word : dout_buf2;
+assign dout0  = fastrd ? word_now_data : resp_valid0 ? dout_word : dout_buf0;
+assign dout1  = fastrd ? word_now_data : resp_valid1 ? dout_word : dout_buf1;
+assign dout2  = fastrd ? word_now_data : resp_valid2 ? dout_word : dout_buf2;
 
 // Burst-done pulse (on final word of a read burst)
 reg burst_done_pulse;
@@ -296,24 +349,37 @@ reg [8:0]  rd_col_base;       // starting dword column (0..511)
 reg        rd_wrap;           // 4-dword line: the column wraps within the line
 reg [15:0] rd_lo16;           // latch low-half before composing 32-bit
 reg [RD_LAT-1:0] rd_pipe;     // a READ issued RD_LAT cycles ago returns its half now
+reg        rd_early = 1'b0;   // (fastrd) the first READ went with the acceptance, the cycle before
+assign word_now      = rd_pipe[RD_LAT-1] && rd_received[0];
+wire [31:0] word_now_data = {dq_r, rd_lo16};
 reg [1:0]  wr_halfs;          // bit0=write low 16-bit half, bit1=write high 16-bit half
 
 // The address split. The bank sits above the columns (BANK_INTERLEAVE) or at the top (the
-// original layout); a 128MB module selects its chip with bit 26.
+// original layout); a 128MB module selects its chip with bit 26. (bankx) with the XORs: chip from
+// bit 13, whose place in the row bit 26 takes.
 function [2:0] f_bi(input [26:0] ad, input [1:0] size);
-    if (BANK_INTERLEAVE)
+    if (bankx && size[1])
+        f_bi = {(size == 2'd3) && (ad[13] ^ ad[16] ^ ad[19] ^ ad[22]),
+                ad[12] ^ ad[15] ^ ad[18] ^ ad[21],
+                ad[11] ^ ad[14] ^ ad[17] ^ ad[20]};
+    else if (BANK_INTERLEAVE)
         f_bi = size[1] ? {(size == 2'd3) && ad[26], ad[12:11]} : {1'b0, ad[11:10]};
     else
         f_bi = size[1] ? {(size == 2'd3) && ad[26], ad[25:24]} : {1'b0, ad[24:23]};
 endfunction
 function [12:0] f_row(input [26:0] ad, input [1:0] size);
-    if (BANK_INTERLEAVE)
+    if (bankx && size[1])
+        f_row = {ad[25:14], (size == 2'd3) ? ad[26] : ad[13]};
+    else if (BANK_INTERLEAVE)
         f_row = size[1] ? ad[25:13] : ad[24:12];
     else
         f_row = size[1] ? ad[23:11] : ad[22:10];
 endfunction
 function [8:0] f_col(input [26:0] ad, input [1:0] size);
     f_col = size[1] ? ad[10:2] : {1'b0, ad[9:2]};
+endfunction
+function f_chip(input [26:0] ad, input [1:0] size);       // f_bi's chip bit
+    f_chip = (size == 2'd3) && (bankx ? ad[13] ^ ad[16] ^ ad[19] ^ ad[22] : ad[26]);
 endfunction
 function [3:0] max4(input [3:0] x, input [3:0] y);
     max4 = (x > y) ? x : y;
@@ -333,6 +399,7 @@ end
 
 // Main FSM
 reg        iss_act, iss_pre, iss_pre_all, iss_wr, iss_rd, iss_ref;   // this cycle's command
+reg        rd_drop;           // (fastrd) the early READ was of another row: its half is dropped
 reg [2:0]  iss_bi;
 reg        iss_chip;
 
@@ -395,7 +462,7 @@ task automatic accept_req(input [1:0] id, input [26:0] ad, input [31:0] dn, inpu
         be_buf         <= bm;
         req_id_buf     <= id;
         req_large_buf  <= sdram_size[1];
-        req_chip_buf   <= (sdram_size == 2'd3) && ad[26];
+        req_chip_buf   <= f_chip(ad, sdram_size);
         req_wr_buf     <= w;
         bi_buf         <= f_bi(ad, sdram_size);
         row_buf        <= f_row(ad, sdram_size);
@@ -413,12 +480,29 @@ task automatic accept_req(input [1:0] id, input [26:0] ad, input [31:0] dn, inpu
             wr_halfs        <= {|bm[3:2], |bm[1:0]};   // the halves with a byte to write
         end else begin
             reg [3:0] eff_burst;
-            rd_col_base     <= f_col(ad, sdram_size);
+            reg [2:0] bi;
+            reg [8:0] col;
+            bi  = f_bi(ad, sdram_size);
+            col = f_col(ad, sdram_size);
+            rd_col_base     <= col;
             rd_wrap         <= wp && (bc == 4'd4);
             eff_burst       = (bc == 0) ? 4'd1 : bc;
             rd_total_halfs  <= {eff_burst,1'b0};     // *2
             rd_issued       <= 5'd0;
             rd_received     <= 5'd0;
+            // (fastrd) the low half of the first dword, from the row its bank has open: outside
+            // OPEN an open bank is past its tRCD (OPEN leaves with a command to it). OPEN drops
+            // the half if it is another row.
+            if (fastrd && bk_open[bi]) begin
+                cmd       <= CMD_Read;
+                SDRAM_nCS <= (bankx_break_sim == 4'd1) ? (sdram_size == 2'd3) && ad[26]
+                                                       : f_chip(ad, sdram_size);
+                SDRAM_BA  <= bi[1:0];
+                a         <= sdram_size[1] ? {3'b000, col, 1'b0} : {4'b0000, col[7:0], 1'b0};
+                iss_rd = 1'b1;
+                rd_issued <= 5'd1;
+                rd_early  <= 1'b1;
+            end
         end
     end
 endtask
@@ -446,6 +530,8 @@ always @(posedge clk) begin
     acc_gap        <= (acc_gap == 2'd2) ? 2'd2 : acc_gap + 2'd1;
     iss_act = 1'b0; iss_pre = 1'b0; iss_pre_all = 1'b0; iss_wr = 1'b0; iss_rd = 1'b0; iss_ref = 1'b0;
     iss_bi = 3'd0; iss_chip = 1'b0;
+    rd_early <= 1'b0;
+    rd_drop = 1'b0;
 
     // saturating cycle counter
     cycle <= (cycle == 5'd31) ? cycle : (cycle + 5'd1);
@@ -578,6 +664,10 @@ always @(posedge clk) begin
 
     // The request's row: precharge another open row, activate, then its first command
     OPEN: begin
+        if (rd_early && !row_hit && fastrd_break_sim != 4'd1) begin
+            rd_drop = 1'b1;
+            rd_issued <= 5'd0;
+        end
         if (row_hit) begin
             if (z_rcd[bi_buf]) begin
                 if (!req_wr_buf) begin
@@ -676,7 +766,7 @@ always @(posedge clk) begin
     endcase
 
     // the read pipeline and the bank counters, after this cycle's command
-    rd_pipe <= {rd_pipe[RD_LAT-2:0], iss_rd};
+    rd_pipe <= {rd_drop ? {(RD_LAT-1){1'b0}} : rd_pipe[RD_LAT-2:0], iss_rd};
     for (int i = 0; i < 8; i++) begin
         automatic reg [3:0] c_pre, c_act, c_rcd;
         c_pre = (cnt_pre[i] == 4'd0) ? 4'd0 : cnt_pre[i] - 4'd1;
@@ -775,9 +865,16 @@ always @(posedge clk) begin
 end
 
 // synthesis translate_off
-// The registered decision inputs equal what they replace ("SDRAM FLAGS MISMATCH")
+// The registered decision inputs equal what they replace ("SDRAM FLAGS MISMATCH"); (fastrd) an
+// early READ finds its bank past its tRCD, and nothing else in the read pipeline when it is dropped
 always @(posedge clk)
     if (resetn) begin
+        if (state != OPEN && (bk_open & ~z_rcd) != 8'd0)
+            $fatal(1, "SDRAM FLAGS MISMATCH: outside OPEN, banks %b open, past tRCD %b", bk_open, z_rcd);
+        if (state == OPEN && rd_early && rd_pipe != {{(RD_LAT-1){1'b0}}, 1'b1})
+            $fatal(1, "SDRAM FLAGS MISMATCH: read pipeline %b behind an early READ", rd_pipe);
+        if (state == OPEN && req_chip_buf !== bi_buf[2] && (sdram_size != 2'd3 || req_large_buf))
+            $fatal(1, "SDRAM FLAGS MISMATCH: chip %0d for bank %0d", req_chip_buf, bi_buf);
         for (int i = 0; i < 8; i++)
             if (z_pre[i] !== (cnt_pre[i] == 4'd0) || z_act[i] !== (cnt_act[i] == 4'd0) ||
                 z_rcd[i] !== (cnt_rcd[i] == 4'd0))

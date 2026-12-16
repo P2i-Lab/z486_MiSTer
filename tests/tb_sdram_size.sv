@@ -53,6 +53,8 @@ module tb_sdram_size;
         .SDRAM_CKE(sdram_cke)
     );
 
+    logic used [65536];
+
     task automatic expect_activate(
         input logic [1:0] size,
         input logic [26:0] address,
@@ -109,6 +111,42 @@ module tb_sdram_size;
         repeat (3) @(negedge clk);
         resetn = 1;
         while (busy) @(posedge clk);
+
+        // P2i Lab (bankx): every place of a 64 MB and of a 128 MB module is used once, and the
+        // three bits above the columns alone choose another bank (chip) each
+        for (int s = 2; s <= 3; s++) begin
+            int n;
+            n = (s == 3) ? 65536 : 32768;
+            for (int k = 0; k < 65536; k++) used[k] = 1'b0;
+            for (int k = 0; k < n; k++) begin
+                logic [26:0] ad;
+                logic [2:0] bi;
+                logic [12:0] rw;
+                ad = 27'(k) << 11;
+                bi = dut.f_bi(ad, 2'(s)); rw = dut.f_row(ad, 2'(s));
+                if (used[{bi, rw}] || (s == 2 && bi[2])) $fatal(1, "size %0d: %08h shares bank %0d row %0h", s, ad, bi, rw);
+                if (bi[2] !== dut.f_chip(ad, 2'(s))) $fatal(1, "size %0d: %08h chip", s, ad);
+                used[{bi, rw}] = 1'b1;
+            end
+        end
+`ifdef P2I_CORE_FAST
+        if (!$test$plusargs("p2i_bankx_off")) begin
+            // the Fast core's split: the XORs are 0 for small addresses, as below; a copy whose
+            // two areas are 8 KB, 16 KB, 64 KB or 1 MB apart has them in different banks
+            expect_activate(2'd1, 27'h100_0000, 1'b0, 2'b00, 13'h1000, 13'd0);
+            expect_activate(2'd2, 27'h100_0000, 1'b0, 2'b00, 13'h0800, 13'd0);
+            expect_activate(2'd2, 27'h200_0000, 1'b0, 2'b00, 13'h1000, 13'd0);
+            expect_activate(2'd2, 27'h000_1800, 1'b0, 2'b11, 13'd0, 13'd0);
+            expect_activate(2'd2, 27'h000_0400, 1'b0, 2'b00, 13'd0, 13'h0200);
+            expect_activate(2'd2, 27'h000_4000, 1'b0, 2'b01, 13'h0002, 13'd0);
+            expect_activate(2'd2, 27'h010_0000, 1'b0, 2'b01, 13'h0080, 13'd0);
+            expect_activate(2'd3, 27'h000_2000, 1'b1, 2'b00, 13'd0, 13'd0);
+            expect_activate(2'd3, 27'h001_0000, 1'b1, 2'b00, 13'h0008, 13'd0);
+            expect_activate(2'd3, 27'h400_0000, 1'b0, 2'b00, 13'h0001, 13'd0);
+            $display("PASS: SDRAM maps 32/64/128MB module geometries (XORed banks)");
+            $finish;
+        end
+`endif
 
         // P2i Lab: the bank sits right above the columns (src/memory/sdram.v, BANK_INTERLEAVE):
         // 32MB geometry bank = addr[11:10], row = addr[24:12]; 64/128MB bank = addr[12:11],

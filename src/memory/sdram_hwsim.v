@@ -129,10 +129,28 @@ localparam integer T_MRD = 2;
 localparam [2:0] CMD_MRS = 3'b000, CMD_REF = 3'b001, CMD_PRE = 3'b010, CMD_ACT = 3'b011,
                  CMD_WR  = 3'b100, CMD_RD  = 3'b101, CMD_NOP = 3'b111;
 
+// P2i Lab (bankx): the controller's XORed split (64/128MB modules), the Fast core's
+`ifdef P2I_CORE_FAST
+logic bankx_sim = 1'b1;
+`else
+logic bankx_sim = 1'b0;
+`endif
+initial if ($test$plusargs("p2i_bankx_off")) bankx_sim = 1'b0;
+
 // the byte address / 2 of a chip's (bank, row, 16-bit column)
 function [25:0] word_index(input chip, input [1:0] b, input [12:0] r, input [9:0] c, input [1:0] size);
+    reg [26:0] ad;
 `ifdef SDRAM_INTERLEAVE
     word_index = size[1] ? {chip, r, b, c} : {1'b0, r, b, c[8:0]};
+    if (bankx_sim && size[1]) begin
+        ad = 27'd0;
+        ad[25:14] = r[12:1];
+        ad[11] = b[0] ^ ad[14] ^ ad[17] ^ ad[20];
+        ad[12] = b[1] ^ ad[15] ^ ad[18] ^ ad[21];
+        ad[13] = (size == 2'd3) ? chip ^ ad[16] ^ ad[19] ^ ad[22] : r[0];
+        ad[26] = (size == 2'd3) && r[0];
+        word_index = {ad[26:11], c};
+    end
 `else
     word_index = size[1] ? {chip, b, r, c} : {1'b0, b, r, c[8:0]};
 `endif
