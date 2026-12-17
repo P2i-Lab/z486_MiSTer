@@ -16,7 +16,7 @@ import re
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 
@@ -106,6 +106,22 @@ PROFILES: dict[str, Profile] = {
         ),
     ),
 }
+
+
+def fast_profile(mhz: int) -> Profile:
+    """P2i Lab (2026-12-17): production's settings with another PLL, for the Fast core (P2I_CORE_FAST=1 in the qsf), which
+    also meets its timing there. Every device takes its rate from CLOCK_RATE_HZ. profiles/fast90/places.qsf (to be appended
+    to the qsf by hand) keeps the CPU's block memories where a good compile had them."""
+    return replace(
+        PROFILES["production"],
+        name=f"fast{mhz}",
+        description=f"{mhz} MHz clk_sys for the Fast core, 180 degree SDRAM clock, production's settings",
+        pll_summary=f"{mhz} MHz, SDRAM phase 180 deg",
+        clock_rate_hz=mhz * 1_000_000,
+    )
+
+
+PROFILES["fast90"] = fast_profile(90)
 
 CONTROLLED_ASSIGNMENTS = frozenset(
     name for profile in PROFILES.values() for name, _ in profile.assignments
