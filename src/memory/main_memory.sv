@@ -52,6 +52,8 @@ module main_memory #(
     input             mem_ready,        // SDRAM accepted this request
     output            mem_valid,        // held until ready
     output            mem_write,        // 1=write, 0=read
+    // P2i Lab (bisel, timing): mem_valid's sources (those of cpu_src_v; without SRC_DECODE all as source 0)
+    output     [3:0]  mem_src_v,
 
     // VGA memory interface - goes to vga.v
     output reg [16:0] vga_address,
@@ -144,12 +146,27 @@ function automatic ram_request(input [31:13] a, input [1:0] size, input [1:0] ma
                   !((a[31:17] == 15'h5) && ((a[16:15] & mask) == cmp)) &&
                   !(ENABLE_SHARED_MAILBOX && (a == 19'h67));
 endfunction
+// P2i Lab (unmsel, timing only, 2026-12-17): a request to no memory at all is accepted here in its own clock. Its decode is also
+// made per source: the one of the selected address stood between the data cache's request, which only selects that address,
+// and the paging unit's registers, which wait for the acceptance. Check "P2I UNMSEL MISMATCH" (simulation).
+function automatic ram_unmapped(input [31:13] a, input [1:0] size, input [1:0] mask, input [1:0] cmp);
+    ram_unmapped = !((&a[31:18]) || ram_address_in_range({a, 13'd0}, size)) &&
+                   !((a[31:17] == 15'h5) && ((a[16:15] & mask) == cmp)) &&
+                   (a[31:22] != 10'h03E) &&
+                   !(ENABLE_SHARED_MAILBOX && (a == 19'h67));
+endfunction
+wire   cpu_unmapped_sel = cpu_valid && !vga_rgn && !lfb_rgn && !shared_rgn && !cpu_in_ram;
+wire   cpu_unmapped;
 wire   mem_valid_sel  = cpu_valid && !vga_rgn && !shared_rgn && !vga_busy && cpu_in_ram;
 // +p2i_ramsel_break=1..4 (simulation only, broken versions for the check): source N-1 is RAM. Declared
 // outside the generate block: Quartus 17 stops with an internal error on it inside.
 logic [3:0] ramsel_break_sim = 4'd0;
 // synthesis translate_off
 initial if (!$value$plusargs("p2i_ramsel_break=%d", ramsel_break_sim)) ramsel_break_sim = 4'd0;
+// synthesis translate_on
+logic       unmsel_break_sim = 1'b0;     // +p2i_unmsel_break (simulation only): an unmapped request of source 0 is not seen
+// synthesis translate_off
+initial if ($test$plusargs("p2i_unmsel_break")) unmsel_break_sim = 1'b1;
 // synthesis translate_on
 generate
 if (SRC_DECODE) begin : g_ramsel
@@ -158,22 +175,33 @@ if (SRC_DECODE) begin : g_ramsel
                           ram_request(cpu_src_a[37:19], ram_size, vga_mask, vga_cmp) || (ramsel_break_sim == 4'd2),
                           ram_request(cpu_src_a[18:0],  ram_size, vga_mask, vga_cmp) || (ramsel_break_sim == 4'd1)};
     assign mem_valid = |(cpu_src_v & src_ram) && !vga_busy;
+    assign mem_src_v = cpu_src_v & src_ram & {4{!vga_busy}};                                          // (bisel)
+    wire [3:0] src_unm = {ram_unmapped(cpu_src_a[75:57], ram_size, vga_mask, vga_cmp),               // (unmsel)
+                          ram_unmapped(cpu_src_a[56:38], ram_size, vga_mask, vga_cmp),
+                          ram_unmapped(cpu_src_a[37:19], ram_size, vga_mask, vga_cmp),
+                          ram_unmapped(cpu_src_a[18:0],  ram_size, vga_mask, vga_cmp) && !unmsel_break_sim};
+    assign cpu_unmapped = |(cpu_src_v & src_unm);
     // synthesis translate_off
     always @(posedge clk)
         if (!reset && (mem_valid !== mem_valid_sel))
             $fatal(1, "P2I RAMSEL MISMATCH: request %b from the sources (%b, RAM %b), %b from the bus (address %08x)",
                    mem_valid, cpu_src_v, src_ram, mem_valid_sel, cpu_addr);
+    always @(posedge clk)
+        if (!reset && (cpu_unmapped !== cpu_unmapped_sel))
+            $fatal(1, "P2I UNMSEL MISMATCH: unmapped %b from the sources (%b, %b), %b from the bus (address %08x)",
+                   cpu_unmapped, cpu_src_v, src_unm, cpu_unmapped_sel, cpu_addr);
     // synthesis translate_on
 end else begin : g_addrsel
     assign mem_valid = mem_valid_sel;
+    assign mem_src_v = {3'b000, mem_valid_sel};
+    assign cpu_unmapped = cpu_unmapped_sel;
 end
 endgenerate
 assign mem_write      = cpu_write;
 
 // CPU acceptance: either SDRAM accepted or VGA accepted
 assign cpu_ready      = mem_ready | vga_accepted |
-                        (cpu_valid && !vga_rgn && !lfb_rgn && !shared_rgn &&
-                         !cpu_in_ram && state == IDLE);
+                        (cpu_unmapped && (state == IDLE));                                         // (unmsel)
 assign cpu_resp_valid = mem_resp_valid | vga_dout_ready;
 assign cpu_dout       = vga_dout_ready ? vga_dout : mem_dout;
 assign cpu_line_dout = mem_line_dout;

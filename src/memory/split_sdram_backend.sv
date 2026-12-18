@@ -7,7 +7,8 @@
 module split_sdram_backend #(
     parameter FREQ = 50_000_000,
     parameter HAS_DQM = 1'b1,
-    parameter FAST_GRADE = 1'b1
+    parameter FAST_GRADE = 1'b1,
+    parameter bit SRC_BANK = 1'b0      // P2i Lab (bisel): 1 = mem0_src_v, _s and _a are driven
 ) (
     input         clk,
     input         reset,
@@ -25,6 +26,9 @@ module split_sdram_backend #(
     input   [3:0] mem0_be,
     input   [7:0] mem0_burstcount,
     input         mem0_wrap,      // line read: dwords wrap from the requested one
+    input   [3:0] mem0_src_v,     // P2i Lab (bisel): the sources of mem0_valid, at most one set;
+    input   [3:0] mem0_src_s,     // the source whose address mem0_addr is; bits 26:10 of each one's
+    input  [67:0] mem0_src_a,     // address
 
     input         mem1_valid,
     output        mem1_ready,
@@ -50,7 +54,8 @@ module split_sdram_backend #(
 sdram #(
     .FREQ(FREQ),
     .HAS_DQM(HAS_DQM),
-    .FAST_GRADE(FAST_GRADE)
+    .FAST_GRADE(FAST_GRADE),
+    .SRC_BANK(SRC_BANK)
 ) memory (
     .clk(clk),
     .nce(1'b0),
@@ -73,6 +78,9 @@ sdram #(
     .burst_cnt0(mem0_burstcount[3:0]),
     .burst_wrap0(mem0_wrap),
     .burst_done0(),
+    .src_v0(mem0_src_v),
+    .src_s0(mem0_src_s),
+    .src_a0(mem0_src_a),
 
     .valid1(mem1_valid),
     .ready1(mem1_ready),

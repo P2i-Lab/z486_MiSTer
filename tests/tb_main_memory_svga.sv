@@ -29,6 +29,7 @@ module tb_main_memory_svga #(parameter ENABLE_SHARED_MAILBOX = 0);
     logic mem_line_read;
     logic mem_ready = 0;
     logic mem_valid;
+    logic [3:0] mem_src_v;     // P2i Lab (bisel): the sources of mem_valid
     logic mem_write;
     logic [16:0] vga_address;
     logic [7:0] vga_readdata = 0;
@@ -71,6 +72,10 @@ module tb_main_memory_svga #(parameter ENABLE_SHARED_MAILBOX = 0);
         end
 
     main_memory #(.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX), .SRC_DECODE(1'b1)) dut (.*);
+    // P2i Lab (bisel): mem_valid is asked by the sources that mem_src_v names, one at most
+    always @(posedge clk)
+        if (!reset && ((|mem_src_v) !== mem_valid || !$onehot0(mem_src_v)))
+            $fatal(1, "P2I TBSRCV: mem_src_v %b, mem_valid %b", mem_src_v, mem_valid);
     logic [63:0] shared_mem [0:1023];
     wire shared_ddr = (fb_ddram_addr >= (32'h300ce000 >> 3)) &&
                       (fb_ddram_addr < (32'h300d0000 >> 3));

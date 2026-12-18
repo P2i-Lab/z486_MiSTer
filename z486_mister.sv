@@ -630,6 +630,8 @@ wire        guest_mem0_line_read;
 wire        guest_mem0_ready;
 wire        guest_mem0_valid;
 wire        guest_mem0_write;
+wire  [3:0] guest_mem0_src_v, guest_mem0_src_s;       // P2i Lab (bisel)
+wire [67:0] guest_mem0_src_a;
 wire [31:0] guest_mem1_addr;
 wire [31:0] guest_mem1_din;
 wire [31:0] guest_mem1_dout;
@@ -643,7 +645,8 @@ wire        guest_mem1_write;
 split_sdram_backend #(
 	.FREQ(CLOCK_RATE_HZ),
 	.HAS_DQM(1'b0),
-	.FAST_GRADE(1'b1)
+	.FAST_GRADE(1'b1),
+	.SRC_BANK(1'b1)                 // P2i Lab (bisel)
 ) de10_guest_memory (
 	.clk(clk_sys),
 	.reset(reset_sync_r[2]),
@@ -660,6 +663,9 @@ split_sdram_backend #(
 	.mem0_be(guest_mem0_be),
 	.mem0_burstcount(guest_mem0_burstcount),
 	.mem0_wrap(guest_mem0_line_read),
+	.mem0_src_v(guest_mem0_src_v),
+	.mem0_src_s(guest_mem0_src_s),
+	.mem0_src_a(guest_mem0_src_a),
 	.mem1_valid(guest_mem1_valid),
 	.mem1_ready(guest_mem1_ready),
 	.mem1_write(guest_mem1_write),
@@ -728,6 +734,9 @@ system #(
 	.ext_mem0_ready      (guest_mem0_ready),
 	.ext_mem0_valid      (guest_mem0_valid),
 	.ext_mem0_write      (guest_mem0_write),
+	.ext_mem0_src_v      (guest_mem0_src_v),
+	.ext_mem0_src_s      (guest_mem0_src_s),
+	.ext_mem0_src_a      (guest_mem0_src_a),
 	.ext_mem1_addr       (guest_mem1_addr),
 	.ext_mem1_din        (guest_mem1_din),
 	.ext_mem1_dout       (guest_mem1_dout),

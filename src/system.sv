@@ -39,6 +39,9 @@ module system (
     input         ext_mem0_ready,
     output        ext_mem0_valid,
     output        ext_mem0_write,
+    output  [3:0] ext_mem0_src_v,   // P2i Lab (bisel, timing): ext_mem0_valid's sources (at most one set); the source
+    output  [3:0] ext_mem0_src_s,   // whose address ext_mem0_addr is; bits 26:10 of each one's address, for a
+    output [67:0] ext_mem0_src_a,   // controller that looks at their banks before the select. Else left open
     output [31:0] ext_mem1_addr,
     output [31:0] ext_mem1_din,
     input  [31:0] ext_mem1_dout,
@@ -512,6 +515,7 @@ wire        dma_snoop_valid;
 wire        cpu_triple_fault_reset;
 wire  [2:0]  cpu_src_v;                 // P2i Lab (ramsel): the CPU request's sources
 wire [31:13] cpu_src_x, cpu_src_d, cpu_src_i;
+wire [12:10] cpu_src_xl, cpu_src_dl, cpu_src_il;    // P2i Lab (bisel)
 
 z486 #(
     .PROTECT_UMA_ROM(1),
@@ -522,6 +526,7 @@ z486 #(
     .ENABLE_X87(ENABLE_X87),
     .ENABLE_DEVICE_MMIO(ENABLE_VOODOO),
     .DEVICE_MMIO_MASK(32'hff00_0000),
+    .DIN_MEM(1),                        // P2i Lab (dinmem)
     .CLOCK_RATE_MHZ(CPU_CLOCK_MHZ)
 ) z486_cpu (
     .clk               (clk_sys),
@@ -536,7 +541,12 @@ z486 #(
     .req_src_x         (cpu_src_x),
     .req_src_d         (cpu_src_d),
     .req_src_i         (cpu_src_i),
+    .req_src_xl        (cpu_src_xl),    // P2i Lab (bisel)
+    .req_src_dl        (cpu_src_dl),
+    .req_src_il        (cpu_src_il),
     .din               (cpu_din_z),
+    .din_mem           (ext_mem0_dout), // P2i Lab (dinmem, timing only): the memory's answer before the selects below. The
+                                        // core looks at it only in the clocks in which a cache line's dwords come.
     .line_din          (cpu_line_din),
     .dout              (cpu_dout_z),
     .valid             (cpu_valid),
@@ -759,6 +769,7 @@ main_memory #(.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX), .SRC_DECODE(1'b1)) 
 	.mem_ready         (mem_ready),
 	.mem_valid         (mem_valid),
 	.mem_write         (mem_we),
+	.mem_src_v         (ext_mem0_src_v),    // P2i Lab (bisel)
 
     // VGA interface - cpu accessing mapped VGA memory goes through here to vga.v
 	.vga_address       (vga_address),
@@ -846,6 +857,13 @@ assign ext_mem0_burstcount = mem_burstcount;
 assign ext_mem0_line_read   = mem_line_read;
 assign ext_mem0_valid      = mem_valid;
 assign ext_mem0_write      = mem_we;
+// P2i Lab (bisel): as main_memory's mem_addr: the BIOS mirror clears bits 31:24
+function [26:10] src_bank_bits(input [31:10] a);
+    src_bank_bits = {a[26:24] & {3{!(&a[31:18])}}, a[23:10]};
+endfunction
+assign ext_mem0_src_s      = mm_src_v;
+assign ext_mem0_src_a      = {src_bank_bits(sd_avm_address[31:10]),    src_bank_bits({cpu_src_i, cpu_src_il}),
+                              src_bank_bits({cpu_src_d, cpu_src_dl}), src_bank_bits({cpu_src_x, cpu_src_xl})};
 
 assign ext_mem1_addr       = {8'h00, dma_held_addr};
 assign ext_mem1_din        = dma_mem_din;

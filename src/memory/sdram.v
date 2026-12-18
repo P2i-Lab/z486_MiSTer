@@ -62,10 +62,16 @@ module sdram
     // The row holds every bit the XORs use, so each address keeps a place of its own. Nothing
     // outside the controller sees the split. The 486 core keeps the former one.
 `ifdef P2I_CORE_FAST
-    parameter bit     BANK_HASH = 1'b1
+    parameter bit     BANK_HASH = 1'b1,
 `else
-    parameter bit     BANK_HASH = 1'b0
+    parameter bit     BANK_HASH = 1'b0,
 `endif
+    // P2i Lab (bisel, timing only, 2026-12-17): 1 = port 0's request also comes with its sources
+    // apart (src_v0, src_s0, src_a0): the bank of each one's address and whether it has a row open
+    // are found side by side, the source selects last. From the selected address, the XORs of the
+    // bank and the look at the open banks stood between the CPU's request registers and the early
+    // READ's command register, which sits in a pin's I/O cell, far away.
+    parameter bit     SRC_BANK = 1'b0
 )
 (
     // SDRAM side interface (16-bit data bus)
@@ -101,6 +107,10 @@ module sdram
     input       [3:0] burst_cnt0,   // read burst dwords (max 15)
     input             burst_wrap0,  // 4-dword line read: wrap from the requested dword
     output            burst_done0,  // pulses when read burst completes
+    // (bisel) SRC_BANK = 1 only. At most one source at a time:
+    input       [3:0] src_v0,       // the sources of valid0 (valid0 = one of them)
+    input       [3:0] src_s0,       // the source whose address addr0 is, whether it asks for this memory or not
+    input      [67:0] src_a0,       // bits 26:10 of each one's address (source k: bits 17k+16:17k)
 
     input             valid1,
     output            ready1,
@@ -350,6 +360,9 @@ reg        rd_wrap;           // 4-dword line: the column wraps within the line
 reg [15:0] rd_lo16;           // latch low-half before composing 32-bit
 reg [RD_LAT-1:0] rd_pipe;     // a READ issued RD_LAT cycles ago returns its half now
 reg        rd_early = 1'b0;   // (fastrd) the first READ went with the acceptance, the cycle before
+// synthesis translate_off
+reg        p2i_sf_v = 1'b0;   // (sdfree, bisel) an early READ was sent by accept_req
+// synthesis translate_on
 assign word_now      = rd_pipe[RD_LAT-1] && rd_received[0];
 wire [31:0] word_now_data = {dq_r, rd_lo16};
 reg [1:0]  wr_halfs;          // bit0=write low 16-bit half, bit1=write high 16-bit half
@@ -385,6 +398,55 @@ function [3:0] max4(input [3:0] x, input [3:0] y);
     max4 = (x > y) ? x : y;
 endfunction
 
+// (bisel) each port's bank, whether it has a row open, and the early READ
+// +p2i_bisel_break=1..4 (simulation only, broken versions): source N-1's bank counts as the opposite;
+// =5: the early READ also in a cycle that takes no request
+logic [2:0] bisel_break_sim = 3'd0;
+// synthesis translate_off
+initial if (!$value$plusargs("p2i_bisel_break=%d", bisel_break_sim)) bisel_break_sim = 3'd0;
+// synthesis translate_on
+wire [2:0]  bi_p0 = f_bi(addr0, sdram_size);
+wire [2:0]  bi_p1 = f_bi(addr1, sdram_size);
+wire [2:0]  bi_p2 = f_bi(addr2, sdram_size);
+(* keep *) wire [3:0]  src_open0;
+(* keep *) wire [11:0] src_bi0;
+genvar gsb;
+generate for (gsb = 0; gsb < 4; gsb = gsb + 1) begin : g_src_bank
+    wire [26:0] ad = {src_a0[17*gsb +: 17], 10'd0};
+    assign src_bi0[3*gsb +: 3] = f_bi(ad, sdram_size);
+    assign src_open0[gsb]      = bk_open[src_bi0[3*gsb +: 3]] ^ (bisel_break_sim == 3'(gsb + 1));
+end endgenerate
+wire        op_p0 = SRC_BANK ? |(src_v0 & src_open0) : bk_open[bi_p0];      // when valid0
+wire [2:0]  ba_p0 = SRC_BANK ? (src_bi0[2:0] & {3{src_s0[0]}}) | (src_bi0[5:3]  & {3{src_s0[1]}}) |
+                               (src_bi0[8:6] & {3{src_s0[2]}}) | (src_bi0[11:9] & {3{src_s0[3]}}) : bi_p0;
+wire        op_p1 = bk_open[bi_p1];
+wire        op_p2 = bk_open[bi_p2];
+// a request may be taken in this cycle: in IDLE or beside a read's last word (as the two calls of accept_req)
+(* keep *) wire take_now = ~nce && !(need_refresh && refresh_allowed) && ((acc_gap == 2'd2) || (bisel_break_sim == 3'd5)) &&
+                           ((state == IDLE) || (rd_pipe[RD_LAT-1] && rd_received[0] && (rd_received + 5'd1 == rd_total_halfs)));
+// port 0's own term: one of its sources asks, and its bank has a row open
+(* keep *) wire src_hit0 = SRC_BANK ? |(src_v0 & src_open0) : (valid0 && bk_open[bi_p0]);
+(* keep *) wire early_rd = fastrd && take_now &&
+                           (valid1 ? !wr1 && op_p1 : (src_hit0 && !wr0) || (valid2 && !valid0 && !wr2 && op_p2));
+// synthesis translate_off
+reg         p2i_er = 1'b0;
+longint     p2i_bs_n [0:3] = '{4{0}};
+final $display("[sdram] bisel coverage: early READs of the sources %0d %0d %0d %0d", p2i_bs_n[0], p2i_bs_n[1], p2i_bs_n[2], p2i_bs_n[3]);
+always @(posedge clk) begin
+    p2i_er <= resetn && early_rd;
+    if (resetn) begin
+        if (SRC_BANK && ((|src_v0) !== valid0))
+            $fatal(1, "P2I BISEL MISMATCH: port 0 asks %b, its sources %b", valid0, src_v0);
+        if (valid0 && ((op_p0 !== bk_open[bi_p0]) || (ba_p0 !== bi_p0)))
+            $fatal(1, "P2I BISEL MISMATCH: sources %b (%b) open %b, bank %0d open %b, from the address %07x bank %0d open %b",
+                   src_v0, src_s0, src_open0, ba_p0, op_p0, addr0, bi_p0, bk_open[bi_p0]);
+        if (p2i_er !== p2i_sf_v)
+            $fatal(1, "P2I BISEL MISMATCH: early READ %b, the request taken says %b", p2i_er, p2i_sf_v);
+        if (early_rd && !valid1) for (int k = 0; k < 4; k++) if (src_v0[k]) p2i_bs_n[k] <= p2i_bs_n[k] + 1;
+    end
+end
+// synthesis translate_on
+
 // simple refresh request
 always @(posedge clk) begin
     if (!resetn) begin
@@ -402,10 +464,11 @@ reg        iss_act, iss_pre, iss_pre_all, iss_wr, iss_rd, iss_ref;   // this cyc
 reg        rd_drop;           // (fastrd) the early READ was of another row: its half is dropped
 reg [2:0]  iss_bi;
 reg        iss_chip;
+reg [2:0]  cmd_v;             // (bisel) this cycle's command, without the early READ
 
 task automatic cmd_read_half(input [9:0] col16);
     begin
-        cmd       <= CMD_Read;
+        cmd_v     = CMD_Read;
         SDRAM_nCS <= req_chip_buf;
         SDRAM_BA  <= bi_buf[1:0];
         a         <= req_large_buf ? {3'b000, col16} : {4'b0000, col16[8:0]};
@@ -417,7 +480,7 @@ task automatic cmd_write_half(input hi);
     reg [1:0] mask;            // {DQMH, DQML}: 1 = the byte is left as it is
     begin
         mask      = hi ? ~be_buf[3:2] : ~be_buf[1:0];
-        cmd       <= CMD_Write;
+        cmd_v     = CMD_Write;
         SDRAM_nCS <= req_chip_buf;
         SDRAM_BA  <= bi_buf[1:0];
         a         <= req_large_buf ? {mask, 1'b0, col_buf, hi} : {mask, 2'b00, col_buf[7:0], hi};
@@ -455,24 +518,24 @@ endtask
 // Latch a request and pulse its ready: from IDLE (three edges after an acceptance at the
 // earliest: OPEN and a WRITE come between), or beside a read's last word (six edges at least).
 task automatic accept_req(input [1:0] id, input [26:0] ad, input [31:0] dn, input [3:0] bm,
-                          input w, input [3:0] bc, input wp);
+                          input w, input [3:0] bc, input wp,
+                          input op, input [2:0] bn);           // (bisel) its bank has a row open; the bank
     begin
         addr_buf       <= ad;
         din_buf        <= dn;
         be_buf         <= bm;
         req_id_buf     <= id;
         req_large_buf  <= sdram_size[1];
-        req_chip_buf   <= f_chip(ad, sdram_size);
+        req_chip_buf   <= bn[2];
         req_wr_buf     <= w;
-        bi_buf         <= f_bi(ad, sdram_size);
+        bi_buf         <= bn;
         row_buf        <= f_row(ad, sdram_size);
         col_buf        <= f_col(ad, sdram_size);
         ready_pulse[id] <= 1'b1;
         acc_gap        <= 2'd0;
         // no command of this cycle changes a bank's row (IDLE, a WRITE, a read's last word)
-        cur_open       <= bk_open[f_bi(ad, sdram_size)];
-        cur_hit        <= bk_open[f_bi(ad, sdram_size)] &&
-                          (bk_row[f_bi(ad, sdram_size)] == f_row(ad, sdram_size));
+        cur_open       <= op;
+        cur_hit        <= op && (bk_row[bn] == f_row(ad, sdram_size));
         busy_buf       <= 1'b1;
         state          <= OPEN;
 
@@ -480,9 +543,7 @@ task automatic accept_req(input [1:0] id, input [26:0] ad, input [31:0] dn, inpu
             wr_halfs        <= {|bm[3:2], |bm[1:0]};   // the halves with a byte to write
         end else begin
             reg [3:0] eff_burst;
-            reg [2:0] bi;
             reg [8:0] col;
-            bi  = f_bi(ad, sdram_size);
             col = f_col(ad, sdram_size);
             rd_col_base     <= col;
             rd_wrap         <= wp && (bc == 4'd4);
@@ -493,17 +554,50 @@ task automatic accept_req(input [1:0] id, input [26:0] ad, input [31:0] dn, inpu
             // (fastrd) the low half of the first dword, from the row its bank has open: outside
             // OPEN an open bank is past its tRCD (OPEN leaves with a command to it). OPEN drops
             // the half if it is another row.
-            if (fastrd && bk_open[bi]) begin
-                cmd       <= CMD_Read;
-                SDRAM_nCS <= (bankx_break_sim == 4'd1) ? (sdram_size == 2'd3) && ad[26]
-                                                       : f_chip(ad, sdram_size);
-                SDRAM_BA  <= bi[1:0];
-                a         <= sdram_size[1] ? {3'b000, col, 1'b0} : {4'b0000, col[7:0], 1'b0};
+            // (sdfree) its address is on the pins already (pins_ahead); (bisel) its command is early_rd's.
+            if (fastrd && op) begin
+                // synthesis translate_off
+                p2i_sf_v   <= 1'b1;
+                p2i_sf_pin <= {(bankx_break_sim == 4'd1) ? (sdram_size == 2'd3) && ad[26] : f_chip(ad, sdram_size), p2i_bi_of(ad),
+                               sdram_size[1] ? {3'b000, col, 1'b0} : {4'b0000, col[7:0], 1'b0}};
+                // synthesis translate_on
                 iss_rd = 1'b1;
                 rd_issued <= 5'd1;
                 rd_early  <= 1'b1;
             end
         end
+    end
+endtask
+
+// P2i Lab (sdfree, timing only, 2026-12-17): a request is taken in IDLE or beside a read's last word. In
+// those clocks (IDLE, and READ once every half is asked for) its early READ's column stands on the pins
+// whether it is taken or not and whether its bank is open or not: without a command the pins mean
+// nothing. A12 / A11, a MiSTer module's byte masks, stay 0 there as behind any READ. The pins then
+// do not wait for the bank that is found open nor for the request's own decode.
+// +p2i_sdfree_break (simulation only, a broken version): port 0's address whichever port is served.
+logic       sdfree_break_sim = 1'b0;
+// synthesis translate_off
+initial if ($test$plusargs("p2i_sdfree_break")) sdfree_break_sim = 1'b1;
+function [1:0] p2i_bi_of(input [26:0] ad);       // the bank's two bits, from the address
+    reg [2:0] b;
+    begin b = f_bi(ad, sdram_size); p2i_bi_of = b[1:0]; end
+endfunction
+reg  [15:0] p2i_sf_pin;
+longint     p2i_sf_n = 0;
+final $display("[sdram] sdfree coverage: early READs %0d", p2i_sf_n);
+always @(posedge clk) if (resetn && p2i_sf_v) begin
+    p2i_sf_n <= p2i_sf_n + 1;
+    if ((cmd !== CMD_Read) || ({SDRAM_nCS, SDRAM_BA, a} !== p2i_sf_pin))
+        $fatal(1, "P2I SDFREE MISMATCH: command %b, pins %h, the early READ's %h", cmd, {SDRAM_nCS, SDRAM_BA, a}, p2i_sf_pin);
+end
+// synthesis translate_on
+task automatic pins_ahead(input [26:0] ad, input [2:0] bn);
+    reg [8:0] col;
+    begin
+        col       = f_col(ad, sdram_size);
+        SDRAM_nCS <= (bankx_break_sim == 4'd1) ? (sdram_size == 2'd3) && ad[26] : bn[2];
+        SDRAM_BA  <= bn[1:0];
+        a         <= sdram_size[1] ? {3'b000, col, 1'b0} : {4'b0000, col[7:0], 1'b0};
     end
 endtask
 
@@ -516,12 +610,14 @@ always @(posedge clk) begin
     reg req_wr;
     reg [3:0] req_burst;
     reg req_wrap;
+    reg req_open;                 // (bisel)
+    reg [2:0] req_bank;
     automatic reg row_hit;
     automatic reg all_pre_ok;
     automatic reg all_act_ok;
 
     // defaults each cycle
-    cmd               <= CMD_NOP;
+    cmd_v             = CMD_NOP;
     dqm_mask          <= 2'b00;
     dq_oen            <= 1'b1;
     data_resp_pulse  <= 1'b0;
@@ -532,6 +628,9 @@ always @(posedge clk) begin
     iss_bi = 3'd0; iss_chip = 1'b0;
     rd_early <= 1'b0;
     rd_drop = 1'b0;
+    // synthesis translate_off
+    p2i_sf_v <= 1'b0;
+    // synthesis translate_on
 
     // saturating cycle counter
     cycle <= (cycle == 5'd31) ? cycle : (cycle + 5'd1);
@@ -553,6 +652,8 @@ always @(posedge clk) begin
         req_wr = wr0;
         req_burst = burst_cnt0;
         req_wrap = burst_wrap0;
+        req_open = op_p0;
+        req_bank = ba_p0;
     end
     2'd1: begin
         req_addr = addr1;
@@ -561,6 +662,8 @@ always @(posedge clk) begin
         req_wr = wr1;
         req_burst = burst_cnt1;
         req_wrap = burst_wrap1;
+        req_open = op_p1;
+        req_bank = bi_p1;
     end
     default: begin
         req_addr = addr2;
@@ -569,6 +672,8 @@ always @(posedge clk) begin
         req_wr = wr2;
         req_burst = burst_cnt2;
         req_wrap = burst_wrap2;
+        req_open = op_p2;
+        req_bank = bi_p2;
     end
     endcase;
 
@@ -603,7 +708,7 @@ always @(posedge clk) begin
             // the next request is taken beside the last word (its commands come after: the
             // bus is free by then); a refresh waits in IDLE
             if (~nce && !(need_refresh && refresh_allowed) && new_req && acc_gap == 2'd2)
-                accept_req(req_id, req_addr, req_din, req_be, req_wr, req_burst, req_wrap);
+                accept_req(req_id, req_addr, req_din, req_be, req_wr, req_burst, req_wrap, req_open, req_bank);
         end
     end
 
@@ -621,20 +726,20 @@ always @(posedge clk) begin
         SDRAM_nCS <= init_chip;
         // t=0: PRECHG ALL
         if (cycle == 5'd0) begin
-            cmd   <= CMD_PreCharge;
+            cmd_v = CMD_PreCharge;
             a[10] <= 1'b1;                // precharge all
         end
         // t=T_RP: AutoRefresh #1
         if (cycle == T_RP) begin
-            cmd <= CMD_AutoRefresh;
+            cmd_v = CMD_AutoRefresh;
         end
         // t=T_RP+T_RC: AutoRefresh #2
         if (cycle == (T_RP+T_RC)) begin
-            cmd <= CMD_AutoRefresh;
+            cmd_v = CMD_AutoRefresh;
         end
         // t=T_RP+2*T_RC: Set Mode Register
         if (cycle == (T_RP+T_RC+T_RC)) begin
-            cmd     <= CMD_SetModeReg;
+            cmd_v   = CMD_SetModeReg;
             a[10:0] <= MODE_REG;
         end
         // t=...+T_MRD: done
@@ -654,6 +759,8 @@ always @(posedge clk) begin
 
     IDLE: if (~nce) begin     // change state on when nce == 0
         busy_buf <= 1'b0;
+        if (fastrd)
+            pins_ahead(sdfree_break_sim ? addr0 : req_addr, sdfree_break_sim ? ba_p0 : req_bank);
         if (need_refresh && refresh_allowed) begin
             // Refresh takes priority over new requests to prevent starvation
             refresh_cnt <= 0;
@@ -661,7 +768,7 @@ always @(posedge clk) begin
             ref_step    <= 3'd0;
             state       <= REFRESH;
         end else if (new_req && acc_gap == 2'd2) begin
-            accept_req(req_id, req_addr, req_din, req_be, req_wr, req_burst, req_wrap);
+            accept_req(req_id, req_addr, req_din, req_be, req_wr, req_burst, req_wrap, req_open, req_bank);
         end
     end
 
@@ -682,7 +789,7 @@ always @(posedge clk) begin
             end
         end else if (cur_open) begin
             if (z_pre[bi_buf]) begin
-                cmd       <= CMD_PreCharge;
+                cmd_v     = CMD_PreCharge;
                 SDRAM_nCS <= req_chip_buf;
                 SDRAM_BA  <= bi_buf[1:0];
                 a[10]     <= 1'b0;                 // this bank
@@ -691,7 +798,7 @@ always @(posedge clk) begin
                 cur_open <= 1'b0;
             end
         end else if (z_act[bi_buf] && z_rrd[bi_buf[2]]) begin
-            cmd       <= CMD_BankActivate;
+            cmd_v     = CMD_BankActivate;
             SDRAM_nCS <= req_chip_buf;
             SDRAM_BA  <= bi_buf[1:0];
             a         <= row_buf;
@@ -706,6 +813,8 @@ always @(posedge clk) begin
     READ: begin
         if (rd_issued < rd_total_halfs)
             cmd_read_next();
+        else if (fastrd)
+            pins_ahead(sdfree_break_sim ? addr0 : req_addr, sdfree_break_sim ? ba_p0 : req_bank);
     end
 
     // The high half of a write that changes both halves (OPEN issued the low one, write_first).
@@ -724,7 +833,7 @@ always @(posedge clk) begin
         3'd0: if (bk_open == 8'd0) begin
                   ref_step <= 3'd2;
               end else if (all_pre_ok) begin
-                  cmd       <= CMD_PreCharge;
+                  cmd_v     = CMD_PreCharge;
                   SDRAM_nCS <= 1'b0;
                   a[10]     <= 1'b1;               // all banks of chip 0
                   iss_pre = 1'b1; iss_pre_all = 1'b1; iss_chip = 1'b0;
@@ -732,7 +841,7 @@ always @(posedge clk) begin
               end
         3'd1: begin
                   if (sdram_size == 2'd3) begin
-                      cmd       <= CMD_PreCharge;
+                      cmd_v     = CMD_PreCharge;
                       SDRAM_nCS <= 1'b1;
                       a[10]     <= 1'b1;           // all banks of chip 1
                       iss_pre = 1'b1; iss_pre_all = 1'b1; iss_chip = 1'b1;
@@ -740,14 +849,14 @@ always @(posedge clk) begin
                   ref_step <= 3'd2;
               end
         3'd2: if (all_act_ok) begin
-                  cmd       <= CMD_AutoRefresh;
+                  cmd_v     = CMD_AutoRefresh;
                   SDRAM_nCS <= 1'b0;
                   iss_ref = 1'b1;
                   ref_step  <= 3'd3;
               end
         3'd3: begin
                   if (sdram_size == 2'd3) begin
-                      cmd       <= CMD_AutoRefresh;
+                      cmd_v     = CMD_AutoRefresh;
                       SDRAM_nCS <= 1'b1;
                       iss_ref = 1'b1;
                   end
@@ -767,6 +876,10 @@ always @(posedge clk) begin
 
     default: state <= IDLE;
     endcase
+
+    // (bisel) the early READ goes out in a cycle without another command: a READ (101) is a NOP
+    // (111) with CAS# low
+    cmd <= {cmd_v[2], cmd_v[1] && !early_rd, cmd_v[0]};
 
     // the read pipeline and the bank counters, after this cycle's command
     rd_pipe <= {rd_drop ? {(RD_LAT-1){1'b0}} : rd_pipe[RD_LAT-2:0], iss_rd};

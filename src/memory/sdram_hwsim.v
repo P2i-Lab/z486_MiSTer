@@ -17,7 +17,8 @@ module sdram
 #(
     parameter         FREQ = 50_000_000,
     parameter         HAS_DQM = 1'b1,
-    parameter         FAST_GRADE = 1'b1
+    parameter         FAST_GRADE = 1'b1,
+    parameter bit     SRC_BANK = 1'b0             // P2i Lab (bisel)
 )
 (
     inout      [15:0] SDRAM_DQ,
@@ -48,6 +49,9 @@ module sdram
     input       [3:0] burst_cnt0,
     input             burst_wrap0,
     output            burst_done0,
+    input       [3:0] src_v0,
+    input       [3:0] src_s0,
+    input      [67:0] src_a0,
 
     input             valid1,
     output            ready1,
@@ -90,14 +94,14 @@ assign SDRAM_nCAS = ncas;
 assign SDRAM_nCS = ncs;
 assign SDRAM_CKE = cke;
 
-sdram_ctrl #(.FREQ(FREQ), .HAS_DQM(HAS_DQM), .FAST_GRADE(FAST_GRADE)) ctrl (
+sdram_ctrl #(.FREQ(FREQ), .HAS_DQM(HAS_DQM), .FAST_GRADE(FAST_GRADE), .SRC_BANK(SRC_BANK)) ctrl (
     .SDRAM_DQ(dq), .SDRAM_A(a), .SDRAM_DQM(dqm), .SDRAM_BA(ba), .SDRAM_nWE(nwe),
     .SDRAM_nRAS(nras), .SDRAM_nCAS(ncas), .SDRAM_nCS(ncs), .SDRAM_CKE(cke),
     .clk(clk), .resetn(resetn), .nce(nce), .refresh_allowed(refresh_allowed), .busy(busy),
     .sdram_size(sdram_size),
     .valid0(valid0), .ready0(ready0), .wr0(wr0), .addr0(addr0), .din0(din0), .dout0(dout0),
     .be0(be0), .resp_valid0(resp_valid0), .burst_cnt0(burst_cnt0), .burst_wrap0(burst_wrap0),
-    .burst_done0(burst_done0),
+    .burst_done0(burst_done0), .src_v0(src_v0), .src_s0(src_s0), .src_a0(src_a0),
     .valid1(valid1), .ready1(ready1), .wr1(wr1), .addr1(addr1), .din1(din1), .dout1(dout1),
     .be1(be1), .resp_valid1(resp_valid1), .burst_cnt1(burst_cnt1), .burst_wrap1(burst_wrap1),
     .burst_done1(burst_done1),
