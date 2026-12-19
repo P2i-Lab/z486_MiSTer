@@ -93,6 +93,7 @@ static string floppy_path;
 static string floppy_b_path;
 static bool floppy_writable = false;
 static bool boot_from_hdd = false;
+static bool attach_floppy = false;   // --attach-floppy: after --restore, give the PC the drives of --floppy and --floppy-b
 static string boot0_path = "boot0.rom";
 static string boot1_path = "boot1.rom";
 static std::array<bool, 256> boot_pages_seen{};
@@ -1099,7 +1100,8 @@ static std::tm g_rtc_tm{};
 static bool g_rtc_fixed = false;
 
 static void configure_cmos(bool hdd0_present, bool floppy0_present, const FloppyGeometry& floppy0_geo,
-                           bool boot_from_floppy, bool floppy1_present, const FloppyGeometry& floppy1_geo) {
+                           bool boot_from_floppy, bool floppy1_present, const FloppyGeometry& floppy1_geo,
+                           bool keep_clock = false) {
 	// A diff against ao486-sim wants --rtc "2024-01-01 00:00:00" (its CMOS
 	// seed), or every INT 1Ah time read differs.
 	std::tm tm = g_rtc_tm;
@@ -1109,7 +1111,7 @@ static void configure_cmos(bool hdd0_present, bool floppy0_present, const Floppy
 	}
 	char rtc_text[32];
 	std::strftime(rtc_text, sizeof(rtc_text), "%Y-%m-%d %H:%M:%S", &tm);
-	cout << "CMOS clock starts at " << rtc_text
+	if (!keep_clock) cout << "CMOS clock starts at " << rtc_text
 	     << (g_rtc_fixed ? " (--rtc)\n" : " (host local time; --rtc to fix it)\n");
 
 	uint8_t cmos[128] = {};
@@ -1154,16 +1156,17 @@ static void configure_cmos(bool hdd0_present, bool floppy0_present, const Floppy
 	cmos[0x2E] = sum >> 8;
 	cmos[0x2F] = sum & 0xFF;
 
-	for (unsigned i = 0; i < sizeof(cmos); ++i) {
+	for (unsigned i = keep_clock ? 0x10 : 0; i < sizeof(cmos); ++i) {
 		pulse_mgmt_write(static_cast<uint16_t>(0xF400 + i), cmos[i]);
 	}
 }
 
-static void configure_x86_management(bool hdd0_present, const HpsFloppy& floppy0, bool boot_from_floppy) {
+static void configure_x86_management(bool hdd0_present, const HpsFloppy& floppy0, bool boot_from_floppy,
+                                     bool keep_clock = false) {
 	configure_floppy_slot(0, floppy0.present(), floppy0.geometry());
 	configure_floppy_slot(1, floppy0.present(1), floppy0.geometry(1));
 	configure_cmos(hdd0_present, floppy0.present(), floppy0.geometry(), boot_from_floppy,
-	               floppy0.present(1), floppy0.geometry(1));
+	               floppy0.present(1), floppy0.geometry(1), keep_clock);
 }
 
 static bool dump_screen_png(const fs::path& path, int width, int height) {
@@ -1294,7 +1297,8 @@ static bool dump_vga_planes(const fs::path& path) {
 static void usage() {
 	cout << "Shared folders: --shared-dir path (writable host export; requires MISTERFS_MAIN at build time).\n";
 	cout << "Floppy options: --floppy path (A:), --floppy-b path (B:), "
-	        "--floppy-writable (RAM-only writes), --boot-hdd (prefer hard disk).\n";
+	        "--floppy-writable (RAM-only writes), --boot-hdd (prefer hard disk), "
+	        "--attach-floppy (with --restore: new floppy drives, seen when the PC restarts).\n";
 	cout << "Usage: Vz486_mister_sim [--trace] [--trace-start sim_time] [--trace-file path] [--headless] [--cosim] [--end sim_time] [--disk path] [--cdrom iso] [--floppy path] [--boot0 path] [--boot1 path] [--ram-mb 16|32|64|128] [--cpu-speed full|56|30|15|6|5|4|3] [--cpu-speed-at sim_time:full|56|30|15|6|5|4|3] [--opl2|--opl3] [--variable-vsync] [--vga-border|--no-vga-border] [--fb-bgr|--fb-rgb] [--fb-1555|--fb-565] [--enter-at sim_time] [--key-at sim_time:key] [--key-down-at sim_time:key] [--key-up-at sim_time:key] [--key-on-text substring:key] [--mouse-at sim_time:dx:dy[:buttons]] [--control-port N] [--control-bind IPv4] [--ctrl-alt-del-at sim_time] [--screen-at sim_time] [--vga-plane-at sim_time:path] [--log-eip CS:EIP] [--screenshot-dir path] [--screenshot-interval sim_time] [--stop-on-text substring] [--no-ide] [--zsst-debug] [--zsst-write-trace path] [--record] [--record-file path] [--load-ram path] [--checkpoint-dir path] [--checkpoint-interval-sec N] [--checkpoint-keep N] [--restore path] [--snapshot-dir path] [--snapshot-interval-sec N] [--snapshot-keep N] [--restore-snapshot path] [--rtc \"YYYY-MM-DD HH:MM:SS\" (CMOS clock start; default host local time)] [--no-audio-clock (faster; no OPL/SB audio)] [--ddr-busy P[,L]] [--ddr-busy-rand N[,SEED]]  (all times are sim_time = 2*cycle; mouse buttons are bits L/R/M)\n";
 }
 
@@ -1408,6 +1412,8 @@ int main(int argc, char** argv) {
 			floppy_path = argv[++i];
 		} else if (arg == "--floppy-b" && i + 1 < argc) {
 			floppy_b_path = argv[++i];
+		} else if (arg == "--attach-floppy") {
+			attach_floppy = true;
 		} else if (arg == "--floppy-writable") {
 			floppy_writable = true;
 		} else if (arg == "--boot-hdd") {
@@ -2558,6 +2564,12 @@ int main(int argc, char** argv) {
 
 	try {
 		restore_checkpoint();
+		// The drives are part of the saved state (CMOS, floppy controller). The
+		// clock goes on; the BIOS finds the new drives when the PC restarts.
+		if (attach_floppy && !restore_path.empty()) {
+			configure_x86_management(ide0.present(), floppy0, floppy0.present() && !boot_from_hdd, true);
+			cout << "floppy drives attached to the restored PC\n";
+		}
 		if (!snapshot_restore_path.empty()) restore_snapshot();
 	} catch (const std::exception& e) {
 		cerr << e.what() << "\n";

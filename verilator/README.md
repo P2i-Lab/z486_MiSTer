@@ -43,6 +43,8 @@ Useful options include:
   then stay in memory and never change the image files. Floppy writes are
   not saved in checkpoints or portable snapshots, so replay write tests from
   reset. `--boot-hdd` keeps hard-disk boot priority with a floppy mounted.
+* `--attach-floppy`: with `--restore`, gives these floppy drives to a PC that was
+  saved without them. The BIOS finds them when the PC restarts.
 * `--end <sim_time>`: stop at this time.
 * `--trace`: write an FST waveform (`waveform.fst`, or `--trace-file path`);
   `--trace-start <sim_time>` starts it later.
