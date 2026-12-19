@@ -8,7 +8,8 @@ module sdram
 #(
     parameter         FREQ = 50_000_000, // Dummy parameter for compatibility
     parameter         HAS_DQM = 1'b1,    // Kept for interface compatibility with hardware controller
-    parameter         FAST_GRADE = 1'b1  // Kept for interface compatibility with hardware controller
+    parameter         FAST_GRADE = 1'b1, // Kept for interface compatibility with hardware controller
+    parameter bit     SRC_BANK = 1'b0     // Kept for interface compatibility with hardware controller
 )
 (
     // SDRAM side interface (dummy pins for simulation)
@@ -42,6 +43,9 @@ module sdram
     input       [3:0] burst_cnt0,   // burst count for reads (max 15 - 60 bytes)
     input             burst_wrap0,  // 4-dword line read: wrap from the requested dword
     output reg        burst_done0,  // burst done signal
+    input       [3:0] src_v0,       // hints for the hardware controller, not needed here
+    input       [3:0] src_s0,
+    input      [67:0] src_a0,
 
     // Port 1 - deadline-sensitive DMA
     input             valid1,

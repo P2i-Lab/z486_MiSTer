@@ -131,6 +131,7 @@ $(OBJ_DIR)/Vz486_mister_sim: $(SOURCES) $(CPP_SOURCES) misterfs_host.h cosim_hos
 	ln -sf ../src/z486/pla_entry_rom.hex .
 	ln -sf ../src/z486/pla_group_entry.hex .
 	ln -sf ../src/z486/pace_rom.hex .
+	ln -sf ../src/z486/pla_group_row.hex .
 	@# Verilate, list the model's state for portable snapshots, then compile.
 	$(VERILATOR) $(VERILATOR_FLAGS) $(VERILATOR_INCLUDE) $(SOURCES) $(CPP_SOURCES) $(abspath $(OBJ_DIR))/state_table.cpp
 	python3 gen_state_table.py $(OBJ_DIR) Vz486_mister_sim $(OBJ_DIR)/state_table.cpp
@@ -162,7 +163,7 @@ voodoo:
 
 clean:
 	rm -rf $(OBJ_DIR) obj_dir_trace
-	rm -f ucode.hex pla_entry_rom.hex pla_group_entry.hex pace_rom.hex waveform.fst
+	rm -f ucode.hex pla_entry_rom.hex pla_group_entry.hex pla_group_row.hex pace_rom.hex waveform.fst
 
 test-cosim-irq-cs: all
 	nasm -f bin tests/cosim_irq_cs_alias.asm -o $(OBJ_DIR)/cosim_irq_cs_alias.img
