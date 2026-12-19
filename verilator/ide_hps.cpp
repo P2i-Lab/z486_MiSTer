@@ -8,6 +8,9 @@
 #include <stdexcept>
 #include <filesystem>
 #include <sys/stat.h>
+#include <sys/mman.h>
+#include <fcntl.h>
+#include <unistd.h>
 
 using std::cout;
 using std::ifstream;
@@ -48,6 +51,45 @@ static void read_vector_u8(std::istream& in, std::vector<uint8_t>& value) {
     uint64_t size = 0;
     read_pod(in, size);
     value.resize(static_cast<size_t>(size));
+    if (size) in.read(reinterpret_cast<char*>(value.data()), static_cast<std::streamsize>(size));
+}
+
+bool DiskBytes::resize(size_t size) {
+    if (at_) munmap(at_, size_);
+    at_ = nullptr;
+    size_ = 0;
+    if (!size) return true;
+    void* p = mmap(nullptr, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
+    if (p == MAP_FAILED) return false;
+    at_ = static_cast<uint8_t*>(p);
+    size_ = size;
+    return true;
+}
+
+bool DiskBytes::map(const std::string& path) {
+    resize(0);
+    const int fd = ::open(path.c_str(), O_RDONLY);
+    struct stat st;
+    if (fd < 0) return false;
+    if (fstat(fd, &st) || st.st_size <= 0) { ::close(fd); return false; }
+    void* p = mmap(nullptr, static_cast<size_t>(st.st_size), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_NORESERVE, fd, 0);
+    ::close(fd);
+    if (p == MAP_FAILED) return false;
+    at_ = static_cast<uint8_t*>(p);
+    size_ = static_cast<size_t>(st.st_size);
+    return true;
+}
+
+static void write_vector_u8(std::ostream& out, const DiskBytes& value) {
+    uint64_t size = static_cast<uint64_t>(value.size());
+    write_pod(out, size);
+    if (size) out.write(reinterpret_cast<const char*>(value.data()), static_cast<std::streamsize>(size));
+}
+
+static void read_vector_u8(std::istream& in, DiskBytes& value) {
+    uint64_t size = 0;
+    read_pod(in, size);
+    if (!value.resize(static_cast<size_t>(size))) throw std::runtime_error("no memory for the disk");
     if (size) in.read(reinterpret_cast<char*>(value.data()), static_cast<std::streamsize>(size));
 }
 
@@ -240,13 +282,8 @@ void HpsIde::save_image(std::ostream& out) const {
     write_string(out, image_path_);
     uint64_t size = 0;
     int64_t mtime = 0;
-    std::vector<uint8_t> base;
-    if (file_identity(image_path_, size, mtime) && size == image_.size()) {
-        ifstream f(image_path_, ios::binary);
-        base.resize(size);
-        f.read(reinterpret_cast<char*>(base.data()), static_cast<std::streamsize>(size));
-        if (!f) base.clear();
-    }
+    DiskBytes base;
+    if (file_identity(image_path_, size, mtime) && size == image_.size()) base.map(image_path_);
     const uint8_t as_diff = base.empty() ? 0 : 1;
     write_pod(out, as_diff);
     if (!as_diff) {
@@ -284,10 +321,7 @@ void HpsIde::load_image(std::istream& in) {
     if (now_mtime != mtime)
         std::cerr << "IDE" << static_cast<int>(id_) << ": warning: " << image_path_
              << " changed since the checkpoint\n";
-    ifstream f(image_path_, ios::binary);
-    image_.resize(size);
-    f.read(reinterpret_cast<char*>(image_.data()), static_cast<std::streamsize>(size));
-    if (!f) throw std::runtime_error("cannot read " + image_path_);
+    if (!image_.map(image_path_) || image_.size() != size) throw std::runtime_error("cannot read " + image_path_);
     read_pod(in, count);
     for (uint64_t k = 0; k < count; ++k) {
         uint32_t s = 0;
@@ -305,16 +339,8 @@ void HpsIde::adopt_image_path(const string& path) {
 }
 
 bool HpsIde::open(const string& path) {
-    ifstream f(path, ios::binary);
-    if (!f) return false;
-
-    f.seekg(0, ios::end);
-    size_t size = static_cast<size_t>(f.tellg());
-    f.seekg(0, ios::beg);
-
-    image_.resize(size);
-    f.read(reinterpret_cast<char*>(image_.data()), static_cast<std::streamsize>(size));
-    if (!f) return false;
+    if (!image_.map(path)) return false;
+    const size_t size = image_.size();
 
     drive_.present = true;
     cdrom_ = false;
@@ -327,17 +353,9 @@ bool HpsIde::open(const string& path) {
 }
 
 bool HpsIde::open_cdrom(const string& path) {
-    ifstream f(path, ios::binary);
-    if (!f) return false;
-
-    f.seekg(0, ios::end);
-    size_t size = static_cast<size_t>(f.tellg());
-    f.seekg(0, ios::beg);
-    if (!size || (size % 2048) != 0) return false;
-
-    image_.resize(size);
-    f.read(reinterpret_cast<char*>(image_.data()), static_cast<std::streamsize>(size));
-    if (!f) return false;
+    if (!image_.map(path)) return false;
+    const size_t size = image_.size();
+    if ((size % 2048) != 0) return false;
 
     drive_.present = true;
     cdrom_ = true;

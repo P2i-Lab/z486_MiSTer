@@ -39,6 +39,27 @@ struct HpsIdeDrive {
     uint16_t id[256] = {};
 };
 
+// The image file mapped copy on write: several simulators share one copy in memory, the file never changes
+class DiskBytes {
+public:
+    DiskBytes() = default;
+    DiskBytes(const DiskBytes&) = delete;
+    DiskBytes& operator=(const DiskBytes&) = delete;
+    ~DiskBytes() { resize(0); }
+    bool map(const std::string& path);
+    bool resize(size_t size);           // memory of its own, zeros
+    uint8_t* data() { return at_; }
+    const uint8_t* data() const { return at_; }
+    uint8_t* begin() { return at_; }
+    size_t size() const { return size_; }
+    bool empty() const { return !size_; }
+    uint8_t& operator[](size_t i) { return at_[i]; }
+    const uint8_t& operator[](size_t i) const { return at_[i]; }
+private:
+    uint8_t* at_ = nullptr;
+    size_t size_ = 0;
+};
+
 class HpsIde {
 public:
     explicit HpsIde(uint8_t id, uint16_t base_addr);
@@ -103,7 +124,7 @@ private:
     State next_state_ = IDLE;
     HpsIdeRegs regs_;
     HpsIdeDrive drive_;
-    std::vector<uint8_t> image_;
+    DiskBytes image_;
     std::string image_name_;
     std::string image_path_;      // the image file; a checkpoint holds only sectors that differ
     uint16_t* sector_words_ = nullptr;
