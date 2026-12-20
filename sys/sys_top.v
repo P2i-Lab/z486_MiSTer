@@ -432,7 +432,7 @@ always@(posedge clk_sys) begin
 						cfg_custom_t <= ~cfg_custom_t;
 						cnt[2:0] <= 3'b100;
 					end
-					if(cnt == 8) {lowlat,cfg_done} <= {io_din[15],1'b1};
+					if(cnt == 8) {lowlat,cfg_done} <= {1'b0,1'b1}; // P2I: low latency off (no pll_hdmi_adj)
 `endif
 				end
 			end
@@ -1001,23 +1001,7 @@ end
 
 `ifndef MISTER_DEBUG_NOHDMI
 	wire [15:0] lltune;
-	pll_hdmi_adj pll_hdmi_adj
-	(
-		.clk(FPGA_CLK1_50),
-		.reset_na(~reset_req),
-
-		.llena(lowlat),
-		.lltune({16{cfg_done}} & lltune),
-		.locked(led_locked),
-		.i_waitrequest(adj_waitrequest),
-		.i_write(adj_write),
-		.i_address(adj_address),
-		.i_writedata(adj_data),
-		.o_waitrequest(cfg_waitrequest),
-		.o_write(cfg_write),
-		.o_address(cfg_address),
-		.o_writedata(cfg_data)
-	);
+	// P2I: pll_hdmi_adj removed, see the assigns after the adj_data declaration
 `else
 	assign led_locked = 0;
 `endif
@@ -1074,6 +1058,14 @@ wire [31:0] cfg_data;
 reg         adj_write;
 reg   [5:0] adj_address;
 reg  [31:0] adj_data;
+`ifndef MISTER_DEBUG_NOHDMI
+// P2I: pll_hdmi_adj's pass-through with low latency off
+assign cfg_write = adj_write;
+assign cfg_address = adj_address;
+assign cfg_data = adj_data;
+assign adj_waitrequest = cfg_waitrequest;
+assign led_locked = 0;
+`endif
 
 `ifndef MISTER_DEBUG_NOHDMI
 	pll_cfg_hdmi pll_cfg_hdmi
