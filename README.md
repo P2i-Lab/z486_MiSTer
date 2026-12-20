@@ -5,7 +5,7 @@ This is P2i Lab's fork of [nand2mario's z486_MiSTer](https://github.com/nand2mar
 - **the 486 core, z486dx2**, behaves like a real 486DX2 at 66 MHz, slowness included. It is made for programs and games that are sensitive to the speed of the processor.
 - **the Fast core, z486fast**, goes as fast as it can, at 100 MHz. Quake is perfectly playable on it.
 
-They are test versions, not official releases. They start from nand2mario's release `20261025`. Since then, nand2mario has rewritten the processor (releases `20261207` and `20261211`): none of that is in here, and none of our work is in there. If you find a fault in our cores, please tell us, not nand2mario.
+They are test versions, not official releases. They start from nand2mario's release `20261025`. Since then, nand2mario has rewritten the processor (releases `20261207` and `20261211`): none of that is in here, and none of our work is in there. If you find a fault in our cores, please tell us (P2i Lab, on the MiSTer FPGA Discord), not nand2mario.
 
 | | 486 core | Fast core |
 | --- | ---: | ---: |
@@ -33,7 +33,7 @@ The complete lists, with each commit: [the PC](CHANGES.md) and [the processor](h
 | Faults corrected: page faults in x87 instructions, programs that rewrite themselves, segment limits, descriptor tables, `ARPL` and others | in simulation |
 | MiSTerFS, the folder shared with the MiSTer: long names, folders, copies from Windows | on a MiSTer |
 
-The change to MiSTerFS is in the MiSTer's program, not in the cores. It is offered to the MiSTer project in three requests: [short names for DOS](https://github.com/MiSTer-devel/Main_MiSTer/pull/1478), [long names](https://github.com/MiSTer-devel/Main_MiSTer/pull/1479) and [the Windows 95 driver](https://github.com/MiSTer-devel/ao486_MiSTer/pull/261).
+The change to MiSTerFS is in the MiSTer's program, not in the cores. It is offered to the MiSTer project in three requests: [short names for DOS](https://github.com/MiSTer-devel/Main_MiSTer/pull/1478), [long names](https://github.com/MiSTer-devel/Main_MiSTer/pull/1479) and [the Windows 95 driver](https://github.com/MiSTer-devel/ao486_MiSTer/pull/261). Until it is merged, [p2i-lab.com/486](https://p2i-lab.com/486/#misterfs) gives our version and explains how to install it.
 
 ## Known faults
 
