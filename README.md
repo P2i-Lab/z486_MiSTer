@@ -1,3 +1,5 @@
+> **This is P2i Lab's fork.** Our two cores, a faithful 486DX2-66 and a Fast core at 100 MHz, are on the branch [`p2i`](https://github.com/P2i-Lab/z486_MiSTer/tree/p2i), with the list of our changes and our results. They start from release `20261025`. This branch, `main`, is nand2mario's own core: only this note was added.
+
 # z486 MiSTer core
 
 z486_MiSTer is a PC core for MiSTer built around the
