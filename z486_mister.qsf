@@ -52,13 +52,17 @@ set_global_assignment -name ALM_REGISTER_PACKING_EFFORT LOW
 set_global_assignment -name OPTIMIZE_POWER_DURING_SYNTHESIS OFF
 set_global_assignment -name ROUTER_REGISTER_DUPLICATION ON
 set_global_assignment -name FITTER_AGGRESSIVE_ROUTABILITY_OPTIMIZATION ALWAYS
-set_global_assignment -name SEED 9
+set_global_assignment -name SEED 2
 # END build_profile.py settings
 set_global_assignment -name VERILOG_MACRO "Z486_QUARTUS_M10K_UCODE=1"
 set_global_assignment -name VERILOG_MACRO "Z486_ALTERA_ALU=1"
 # SVGA framebuffer (mode 0x101 etc.): HPS framebuffer scaler reads the DDR3 FB
 set_global_assignment -name VERILOG_MACRO "MISTER_FB=1"
 set_global_assignment -name VERILOG_MACRO "MISTER_FB_PALETTE=1"
+set_global_assignment -name VERILOG_MACRO "MISTER_DISABLE_ALSA=1"
+set_global_assignment -name VERILOG_MACRO "P2I_CORE_486=1"
+set_global_assignment -name VERILOG_MACRO "P2I_NO_DEBUG_UART=1"
+set_global_assignment -name VERILOG_MACRO "MISTER_NEAREST_ONLY=1"
 
 source sys/sys.tcl
 set_global_assignment -name FAMILY "Cyclone V"
@@ -325,16 +329,12 @@ set_global_assignment -name SYSTEMVERILOG_FILE src/z486/segmentation_unit.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_pkg.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_bridge.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_ucode_pkg.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_ucode_rom.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_sequencer.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_executor.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_transfer_fifo.sv
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_stack_mem.sv
-set_global_assignment -name MIF_FILE src/z486/x87/x87_ucode.mif
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_command_rom.sv
-set_global_assignment -name MIF_FILE src/z486/x87/x87_command_decode.mif
-set_global_assignment -name MIF_FILE src/z486/x87/x87_logexp_tables.mif
-set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_control.sv
+set_global_assignment -name VERILOG_MACRO "X87_FPU64=1"
+set_global_assignment -name SEARCH_PATH src/z486/x87/fpu64
+set_global_assignment -name VERILOG_FILE src/z486/x87/fpu64/fpu_arith.v
+set_global_assignment -name VERILOG_FILE src/z486/x87/fpu64/fpu_decode.v
+set_global_assignment -name VERILOG_FILE src/z486/x87/fpu64/fpu_core.v
+set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/fpu64/x87_control_fpu64.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/x87/x87_unit.sv
 set_global_assignment -name SYSTEMVERILOG_FILE src/z486/z486.sv
 
