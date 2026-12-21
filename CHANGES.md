@@ -59,11 +59,14 @@ The whole PC runs in Verilator (`verilator/`), with the user's disk image and th
 
 ## MiSTerFS, the shared folder
 
-This part is in other repositories, and is offered to the MiSTer project:
+This part is in other repositories. The MiSTer project accepted it on December 21, 2026:
 
 - short names for DOS and Windows 3.11 ([Main_MiSTer 1478](https://github.com/MiSTer-devel/Main_MiSTer/pull/1478));
 - long names ([Main_MiSTer 1479](https://github.com/MiSTer-devel/Main_MiSTer/pull/1479));
-- the Windows 95 driver that shows them ([ao486_MiSTer 261](https://github.com/MiSTer-devel/ao486_MiSTer/pull/261)).
+- hard disk writes gathered into larger ones ([Main_MiSTer 1480](https://github.com/MiSTer-devel/Main_MiSTer/pull/1480));
+- the Windows 95 driver that shows the long names ([ao486_MiSTer 261](https://github.com/MiSTer-devel/ao486_MiSTer/pull/261)).
+
+Until the next official version of the MiSTer's program, [p2i-lab.com/486](https://p2i-lab.com/486/#misterfs) gives our build and explains how to install it.
 
 It also works with the official z486 and ao486 cores: nothing changes in the core itself.
 

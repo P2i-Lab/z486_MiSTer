@@ -33,7 +33,7 @@ The complete lists, with each commit: [the PC](CHANGES.md) and [the processor](h
 | Faults corrected: page faults in x87 instructions, programs that rewrite themselves, segment limits, descriptor tables, `ARPL` and others | in simulation |
 | MiSTerFS, the folder shared with the MiSTer: long names, folders, copies from Windows | on a MiSTer |
 
-The change to MiSTerFS is in the MiSTer's program, not in the cores. It is offered to the MiSTer project in three requests: [short names for DOS](https://github.com/MiSTer-devel/Main_MiSTer/pull/1478), [long names](https://github.com/MiSTer-devel/Main_MiSTer/pull/1479) and [the Windows 95 driver](https://github.com/MiSTer-devel/ao486_MiSTer/pull/261). Until it is merged, [p2i-lab.com/486](https://p2i-lab.com/486/#misterfs) gives our version and explains how to install it.
+The change to MiSTerFS is in the MiSTer's program, not in the cores. The MiSTer project accepted it on December 21, 2026: [short names for DOS](https://github.com/MiSTer-devel/Main_MiSTer/pull/1478), [long names](https://github.com/MiSTer-devel/Main_MiSTer/pull/1479), [hard disk writes gathered into larger ones](https://github.com/MiSTer-devel/Main_MiSTer/pull/1480), and [the Windows 95 driver](https://github.com/MiSTer-devel/ao486_MiSTer/pull/261). Until the next official version of the MiSTer's program, [p2i-lab.com/486](https://p2i-lab.com/486/#misterfs) gives our build and explains how to install it.
 
 ## Known faults
 
