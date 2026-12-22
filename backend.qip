@@ -35,4 +35,8 @@ set_global_assignment -name VERILOG_FILE src/soc/rtc.v
 set_global_assignment -name VERILOG_FILE src/soc/vga.v
 set_global_assignment -name QIP_FILE src/soc/sound/sound.qip
 set_global_assignment -name QIP_FILE src/soc/uart/com_uart.qip
+set_global_assignment -name SYSTEMVERILOG_FILE src/soc/netbridge/netbridge.sv
+set_global_assignment -name SYSTEMVERILOG_FILE src/soc/netbridge/netbridge_ne2000.sv
+set_global_assignment -name SYSTEMVERILOG_FILE src/soc/netbridge/netbridge_ddram_arb.sv
+set_global_assignment -name SYSTEMVERILOG_FILE src/soc/netbridge/netbridge_dpram.sv
 set_global_assignment -name VERILOG_FILE src/soc/joystick.v

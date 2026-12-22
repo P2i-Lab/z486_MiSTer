@@ -615,6 +615,7 @@ system #(
 	.com1_rts_n          (),
 	.com1_dtr_n          (),
 	.com1_turbo          (1'b0),
+	.ne2000_mode         (2'd0),
 
 	.dbg_sd_avm_address  (dbg_sd_avm_address),
 	.dbg_sd_avm_writedata(dbg_sd_avm_writedata),

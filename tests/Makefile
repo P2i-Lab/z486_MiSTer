@@ -146,6 +146,16 @@ $(OBJ_DIR)/Vtb_vga_byte_clock: tb_vga_byte_clock.sv ../src/memory/main_memory.sv
 	$(VERILATOR) --binary --timing -Wno-fatal --Mdir $(OBJ_DIR)/vga_byte_clock \
 		--top-module tb_vga_byte_clock $^ -o ../Vtb_vga_byte_clock
 
+.PHONY: test-ne2000
+test-ne2000: $(OBJ_DIR)/Vtb_ne2000
+	./$(OBJ_DIR)/Vtb_ne2000
+
+test: test-ne2000
+
+$(OBJ_DIR)/Vtb_ne2000: tb_ne2000.sv ../src/soc/netbridge/netbridge.sv ../src/soc/netbridge/netbridge_ne2000.sv ../src/soc/netbridge/netbridge_ddram_arb.sv ../src/soc/netbridge/netbridge_dpram.sv | $(OBJ_DIR)
+	$(VERILATOR) --binary --timing -Wno-fatal --Mdir $(OBJ_DIR)/ne2000 \
+		--top-module tb_ne2000 $^ -o ../Vtb_ne2000
+
 .PHONY: test-vga-corner-cases
 test-vga-corner-cases: $(OBJ_DIR)/Vtb_vga_corner_cases
 	./$(OBJ_DIR)/Vtb_vga_corner_cases

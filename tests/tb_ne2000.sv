@@ -13,6 +13,15 @@ module tb_ne2000;
 logic clk = 0, reset = 1;
 always #5 clk = ~clk;
 
+// The processes below (the other master, the helper, the I/O tasks) act on tclk, 1 ns behind clk, and look at the answers as they were at the
+// clock edge (taken half a clock before it: they only change right after an edge). With Verilator 5.020 what a process assigns with <= behind
+// @(posedge tclk) is seen by the clocked blocks of that same edge. (P2i Lab)
+logic        tclk = 0;
+initial begin #1; forever #5 tclk = ~tclk; end
+logic        a_busy_s, a_rdy_s;
+logic [63:0] a_dout_s;
+logic  [7:0] io_readdata_s;
+
 logic  [4:0] io_address;
 logic        io_read = 0, io_write = 0, io_cs = 0;
 logic  [7:0] io_writedata, io_readdata;
@@ -113,7 +122,7 @@ initial begin
     for (int i = 0; i < NSHM + NA; i++) mem[i] = 0;
     last_hb = -1; last_change = -1000000;
     forever begin
-        repeat (200) @(posedge clk);
+        repeat (200) @(posedge tclk);
         if (sig_ok() && sb('h1F) != last_hb) begin
             last_hb = sb('h1F); last_change = $time / 10; beats++;
         end
@@ -150,6 +159,7 @@ endtask
 
 // ---------------------------------------------------------------- the other DDR master
 integer a_errors = 0, a_bursts = 0;
+always @(negedge clk) begin a_busy_s = a_busy; a_rdy_s = a_dout_ready; a_dout_s = ddr_dout; io_readdata_s = io_readdata; end
 logic   a_stop = 0;
 
 function automatic [63:0] pat(input [28:0] a, input integer pass);
@@ -158,50 +168,50 @@ endfunction
 
 initial begin
     integer pass;
-    @(negedge reset);
+    wait (!reset);
     for (pass = 0; !a_stop; pass++) begin
         integer n, off, got;
         n   = 1 + ($random(seed) & 15);
         off = $random(seed) & 'hFF0;
         // write burst
-        @(posedge clk);
+        @(posedge tclk);
         a_addr <= ABASE + off; a_burstcnt <= n; a_we <= 1; a_din <= pat(ABASE + off, pass);
         for (int i = 0; i < n; i++) begin
-            do @(posedge clk); while (a_busy);
+            do @(posedge tclk); while (a_busy_s);
             if (i < n - 1) a_din <= pat(ABASE + off + i + 1, pass); else a_we <= 0;
         end
         // read it back
-        @(posedge clk);
+        @(posedge tclk);
         a_rd <= 1;
-        do @(posedge clk); while (a_busy);
+        do @(posedge tclk); while (a_busy_s);
         a_rd <= 0;
         got = 0;
         while (got < n) begin
-            @(posedge clk);
-            if (a_dout_ready) begin
-                if (ddr_dout !== pat(ABASE + off + got, pass)) begin
-                    if (a_errors < 5) $display("FAIL other master: burst %0d word %0d got %h", pass, got, ddr_dout);
+            @(posedge tclk);
+            if (a_rdy_s) begin
+                if (a_dout_s !== pat(ABASE + off + got, pass)) begin
+                    if (a_errors < 5) $display("FAIL other master: burst %0d word %0d got %h", pass, got, a_dout_s);
                     a_errors++;
                 end
                 got++;
             end
         end
         a_bursts++;
-        repeat ($random(seed) & 7) @(posedge clk);
+        repeat ($random(seed) & 7) @(posedge tclk);
     end
 end
 
 // ---------------------------------------------------------------- I/O as a byte-sequential bus does it
 task automatic outb(input [4:0] a, input [7:0] d);
-    @(posedge clk); io_address <= a; io_cs <= 1; io_write <= 1; io_writedata <= d;
-    @(posedge clk); io_write <= 0;
-    @(posedge clk); io_cs <= 0;
+    @(posedge tclk); io_address <= a; io_cs <= 1; io_write <= 1; io_writedata <= d;
+    @(posedge tclk); io_write <= 0;
+    @(posedge tclk); io_cs <= 0;
 endtask
 
 task automatic inb(input [4:0] a, output [7:0] d);
-    @(posedge clk); io_address <= a; io_cs <= 1; io_read <= 1;
-    @(posedge clk); io_read <= 0;
-    @(posedge clk); d = io_readdata; io_cs <= 0;
+    @(posedge tclk); io_address <= a; io_cs <= 1; io_read <= 1;
+    @(posedge tclk); io_read <= 0;
+    @(posedge tclk); d = io_readdata_s; io_cs <= 0;
 endtask
 
 integer errors = 0;
@@ -221,7 +231,7 @@ task automatic wait_isr(input [7:0] bits, input integer limit);
     v = 0;
     for (i = 0; i < limit && !(v & bits); i++) begin
         inb(5'h07, v);
-        if (!(v & bits)) repeat (50) @(posedge clk);
+        if (!(v & bits)) repeat (50) @(posedge tclk);
     end
     if (!(v & bits)) begin $display("FAIL timeout waiting for ISR %h", bits); errors++; end
 endtask
@@ -230,9 +240,9 @@ logic [7:0] v, st, nx, ll, lh;
 integer bnry, len, frames, more;
 
 initial begin
-    repeat (5) @(posedge clk);
+    repeat (5) @(posedge tclk);
     reset = 0;
-    repeat (20) @(posedge clk);
+    repeat (20) @(posedge tclk);
 
     // reset port, as drivers probe it
     inb(5'h1F, v); outb(5'h1F, v);
@@ -337,7 +347,7 @@ initial begin
     end
 
     a_stop = 1;
-    repeat (200) @(posedge clk);
+    repeat (200) @(posedge tclk);
     check("other master errors", a_errors, 0);
     if (a_bursts < 50) begin $display("FAIL other master only finished %0d bursts", a_bursts); errors++; end
     if (beats < 3) begin $display("FAIL heartbeat moved only %0d times", beats); errors++; end
