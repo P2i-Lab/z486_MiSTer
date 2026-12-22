@@ -615,7 +615,7 @@ system #(
 	.com1_rts_n          (),
 	.com1_dtr_n          (),
 	.com1_turbo          (1'b0),
-	.ne2000_mode         (2'd0),
+	.ne2000_mode         (status[15:14]),      // --ne2000 N: 1 IRQ 3, 2 IRQ 9
 
 	.dbg_sd_avm_address  (dbg_sd_avm_address),
 	.dbg_sd_avm_writedata(dbg_sd_avm_writedata),

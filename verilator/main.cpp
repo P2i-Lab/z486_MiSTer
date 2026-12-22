@@ -15,6 +15,7 @@
 #include <ctime>
 #include <deque>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -137,6 +138,38 @@ static uint64_t ddr_pre_din = 0;
 static constexpr uint64_t FB_BASE_BYTE = 0x3F800000ull;
 static constexpr size_t   FB_MEM_SIZE  = 4 * 1024 * 1024;   // 64 banks * 64KB
 static std::vector<uint8_t> fb_mem(FB_MEM_SIZE, 0);
+// --ne2000 N (P2i Lab): the NE2000 card on IRQ 3 (N = 1) or IRQ 9 (2), and the ARM side's part of MiSTer NetBridge (its helper, protocol 2,
+// github.com/jnngill/MiSTer_NetBridge) with a network that sends every frame back, its two addresses exchanged. The shared area is at
+// 0x3FF00000 of the HPS's DDR. Not saved in checkpoints.
+static unsigned ne2000_mode = 0;
+static constexpr uint64_t NB_BASE = 0x3FF00000ull;
+static std::vector<uint8_t> nb_mem(0x3000, 0);
+static std::vector<std::vector<uint8_t>> nb_net;
+static uint64_t nb_sent = 0, nb_received = 0;
+static void netbridge_helper() {
+	static const char sig[] = "MiSTNet";
+	if (nb_mem[0] != 0xE7 || nb_mem[1] != 2 || memcmp(&nb_mem[0x18], sig, 7) != 0) return;
+	nb_mem[10] = 0xA5; nb_mem[11] = 2;
+	if (!(nb_mem[7] & 1)) return;                       // the card is stopped
+	if (nb_mem[4] != nb_mem[9]) {                       // a frame to send
+		const unsigned n = nb_mem[5] | (nb_mem[6] & 0x0Fu) << 8;
+		std::vector<uint8_t> frame(nb_mem.begin() + 0x800, nb_mem.begin() + 0x800 + n);
+		if (n >= 12) std::swap_ranges(frame.begin(), frame.begin() + 6, frame.begin() + 6);
+		nb_net.push_back(frame);
+		nb_mem[9] = nb_mem[4];
+		if (++nb_sent <= 4) printf("netbridge: frame %llu sent, %u bytes\n", (unsigned long long)nb_sent, n);
+	}
+	if (nb_mem[2] != nb_mem[8] && !nb_net.empty()) {    // the card has room, a frame waits
+		const std::vector<uint8_t>& frame = nb_net.front();
+		const size_t n = frame.size() + 4;
+		nb_mem[0x1000] = uint8_t(n); nb_mem[0x1001] = uint8_t((n >> 8 & 7) | (frame[0] == 0xFF ? 0x20 : (frame[0] & 1) ? 0x10 : 0x40));
+		std::copy(frame.begin(), frame.end(), nb_mem.begin() + 0x1002);
+		std::fill_n(nb_mem.begin() + 0x1002 + frame.size(), 4, uint8_t(0xCC));
+		nb_net.erase(nb_net.begin());
+		nb_mem[8] = nb_mem[2];
+		nb_received++;
+	}
+}
 // KV260 backend simulation uses the same checkpointed DDR/packed-VGA backing
 // as ROM staging. These calls model physical DDR, not coherent cache probes.
 extern "C" uint32_t kv260_memory_read(uint32_t address) {
@@ -1000,6 +1033,10 @@ static void step() {
 				memory = ddram_mem.data();
 				memory_size = ddram_mem.size();
 				offset = byte_addr - DDR_SHMEM_BASE;
+			} else if (ne2000_mode && byte_addr >= NB_BASE && byte_addr < NB_BASE + nb_mem.size()) {
+				memory = nb_mem.data();
+				memory_size = nb_mem.size();
+				offset = byte_addr - NB_BASE;
 			}
 			if (memory) {
 				for (int i = 0; i < 8; i++) {
@@ -1023,6 +1060,8 @@ static void step() {
 					fb_mem[a - FB_BASE_BYTE] = b;
 				} else if (a >= DDR_SHMEM_BASE && (a - DDR_SHMEM_BASE) < ddram_mem.size()) {
 					ddram_mem[a - DDR_SHMEM_BASE] = b;
+				} else if (ne2000_mode && a >= NB_BASE && (a - NB_BASE) < nb_mem.size()) {
+					nb_mem[a - NB_BASE] = b;
 				}
 			}
 #ifdef SIM_MISTERFS_HOST
@@ -1030,6 +1069,7 @@ static void step() {
                 misterfs_host_poll();
 #endif
 		}
+		if (ne2000_mode && (sim_time & 4095) < 2) netbridge_helper();   // (sim_time is even at a rising edge)
 		if (tb.fb_pal_wr) {
 			const uint32_t data = tb.fb_pal_data;
 			Pixel& pixel = fb_palette[tb.fb_pal_addr];
@@ -1434,6 +1474,8 @@ int main(int argc, char** argv) {
 			} else if (arg == "--pace-sel" && i + 1 < argc) {
 				pace_sel = static_cast<unsigned>(std::stoul(argv[++i])) & 3u;
 				pace_sel_explicit = true;
+			} else if (arg == "--ne2000" && i + 1 < argc) {
+				ne2000_mode = static_cast<unsigned>(std::stoul(argv[++i])) & 3u;
 			} else if (arg == "--cpu-speed" && i + 1 < argc) {
 				try {
 					cpu_speed_status = parse_cpu_speed(argv[++i]);
@@ -2594,6 +2636,7 @@ int main(int argc, char** argv) {
 	if (pace_sel_explicit)
 		tb.status = (tb.status & ~(uint64_t{3} << 12)) |
 		            (uint64_t{pace_sel} << 12);
+	tb.status = (tb.status & ~(uint64_t{3} << 14)) | (uint64_t{ne2000_mode} << 14);
 	tb.eval();
 
     if (!shared_directory.empty()) {
