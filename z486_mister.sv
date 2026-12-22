@@ -125,8 +125,8 @@ localparam ENABLE_CMS = 1'b0;     // Save about 1K ALMs; OPL2/3 remains availabl
 
 `include "build_id.v"
 // P2i Lab, 2026-12-22: the settings that nand2mario's z486 (since 20261211) and ao486 also have are on their status bits:
-// the cores share Z486.CFG, and the 0MHz collection brings ao486 presets. Ours alone are from 101 up: 101 Turbo (486 core),
-// 103:102 CPU Timing (neither core).
+// the cores share Z486.CFG, and the 0MHz collection brings ao486 presets. 102:101 are those of the NE2000 card that is offered to
+// nand2mario's z486 (request 130). Ours alone are from 104 up: 104 Turbo (486 core), 106:105 CPU Timing (neither core).
 localparam CONF_STR = {
 	"Z486;UART115200:4000000 (Turbo 115200),MIDI;",
 	"S0,IMGIMAVFD,Floppy A:;",
@@ -169,13 +169,13 @@ localparam CONF_STR = {
 	// P2i Lab, 2026-12-04: the 486 core (P2I_CORE_486): Intel486 durations always, at the DX2-66 rate or
 	// at the DX-33 one (a DX2-66 with its Turbo button off, hence the line Turbo On / Off); no Fast setting,
 	// no CPU Speed throttle.
-	"P2O[101],Turbo,On (486DX2-66),Off (486DX-33);",
+	"P2O[104],Turbo,On (486DX2-66),Off (486DX-33);",
 `elsif P2I_CORE_FAST
 	// P2i Lab, 2026-12-04: the Fast core (P2I_CORE_FAST): no Intel486 durations, so no CPU Timing line.
 	"P2O[100:98],CPU Speed,Full,56 MHz,30 MHz,15 MHz,6 MHz,5 MHz,4 MHz,3 MHz;",
 `else
 	"P2O[100:98],CPU Speed,Full,56 MHz,30 MHz,15 MHz,6 MHz,5 MHz,4 MHz,3 MHz;",
-	"P2O[103:102],CPU Timing,Fast,486DX-33,486DX2-66;", // P2i Lab: Intel486 durations (CPU Speed is then unused)
+	"P2O[106:105],CPU Timing,Fast,486DX-33,486DX2-66;", // P2i Lab: Intel486 durations (CPU Speed is then unused)
 `endif
 	"P2O[96],L1 Cache,On,Off;",
 	"P2O[97],x87 FPU,On,Off (at reset);",
@@ -856,11 +856,11 @@ system #(
 	.uma_ram             (1'b0),
 	.cpu_speed_osd      (cpu_speed_osd),
 `ifdef P2I_CORE_486
-	.pace_sel           (status[101] ? 2'd1 : 2'd2),                  // Turbo Off: 486DX-33 (1); On: 486DX2-66 (2)
+	.pace_sel           (status[104] ? 2'd1 : 2'd2),                  // Turbo Off: 486DX-33 (1); On: 486DX2-66 (2)
 `elsif P2I_CORE_FAST
 	.pace_sel           (2'd0),                                      // Fast: no Intel486 durations
 `else
-	.pace_sel           ((status[103:102] == 2'd3) ? 2'd0 : status[103:102]),
+	.pace_sel           ((status[106:105] == 2'd3) ? 2'd0 : status[106:105]),
 `endif
 	.fast_off           (status[95]),
 	.cache_off          (status[96]),
