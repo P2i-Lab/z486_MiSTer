@@ -124,6 +124,9 @@ localparam ENABLE_X87 = 1'b1;     // Experimental x87 sidecar build
 localparam ENABLE_CMS = 1'b0;     // Save about 1K ALMs; OPL2/3 remains available.
 
 `include "build_id.v"
+// P2i Lab, 2026-12-22: the settings that nand2mario's z486 (since 20261211) and ao486 also have are on their status bits:
+// the cores share Z486.CFG, and the 0MHz collection brings ao486 presets. Ours alone are from 101 up: 101 Turbo (486 core),
+// 103:102 CPU Timing (neither core).
 localparam CONF_STR = {
 	"Z486;UART115200:4000000 (Turbo 115200),MIDI;",
 	"S0,IMGIMAVFD,Floppy A:;",
@@ -140,12 +143,12 @@ localparam CONF_STR = {
 	"P1-;",
 	"P1OMN,Aspect ratio,Original,Full Screen,[ARC1],[ARC2];",
 	"P1O4,VSync,60Hz,Variable;",
-	"P1O5,16/24bit mode,BGR,RGB;",
-	"P1O6,16bit format,1555,565;",
+	"P1O8,16/24bit mode,BGR,RGB;",
+	"P1O9,16bit format,1555,565;",
 	"P1oDE,Scale,Normal,V-Integer,Narrower HV-Integer,Wider HV-Integer;",
-	"P1oM,Border,No,Yes;",
+	"P1oN,Border,No,Yes;",
 	"P1-;",
-	"P1oP,FM mode,OPL3,OPL2 compatibility;",
+	"P1oS,FM mode,OPL3,OPL2 compatibility;",
 	"P1OIJ,PC Speaker Volume,1,2,3,4;",
 	"P1OKL,Audio Boost,No,2x,4x;",
 	"P1oBC,Stereo Mix,none,25%,50%,100%;",
@@ -164,16 +167,15 @@ localparam CONF_STR = {
 	"P2-;",
 `ifdef P2I_CORE_486
 	// P2i Lab, 2026-12-04: the 486 core (P2I_CORE_486): Intel486 durations always, at the DX2-66 rate or
-	// at the DX-33 one (a DX2-66 with its Turbo button off, hence the line Turbo On / Off, on its own status bit
-	// 100 so that the CPU Timing value an older z486 core left in the shared Z486.CFG means nothing here); no Fast setting,
+	// at the DX-33 one (a DX2-66 with its Turbo button off, hence the line Turbo On / Off); no Fast setting,
 	// no CPU Speed throttle.
-	"P2O[100],Turbo,On (486DX2-66),Off (486DX-33);",
+	"P2O[101],Turbo,On (486DX2-66),Off (486DX-33);",
 `elsif P2I_CORE_FAST
 	// P2i Lab, 2026-12-04: the Fast core (P2I_CORE_FAST): no Intel486 durations, so no CPU Timing line.
-	"P2O8A,CPU Speed,Full,56 MHz,30 MHz,15 MHz,6 MHz,5 MHz,4 MHz,3 MHz;",
+	"P2O[100:98],CPU Speed,Full,56 MHz,30 MHz,15 MHz,6 MHz,5 MHz,4 MHz,3 MHz;",
 `else
-	"P2O8A,CPU Speed,Full,56 MHz,30 MHz,15 MHz,6 MHz,5 MHz,4 MHz,3 MHz;",
-	"P2O[99:98],CPU Timing,Fast,486DX-33,486DX2-66;", // P2i Lab: Intel486 durations (CPU Speed is then unused)
+	"P2O[100:98],CPU Speed,Full,56 MHz,30 MHz,15 MHz,6 MHz,5 MHz,4 MHz,3 MHz;",
+	"P2O[103:102],CPU Timing,Fast,486DX-33,486DX2-66;", // P2i Lab: Intel486 durations (CPU Speed is then unused)
 `endif
 	"P2O[96],L1 Cache,On,Off;",
 	"P2O[97],x87 FPU,On,Off (at reset);",
@@ -225,7 +227,7 @@ wire [127:0] status;
 `ifdef P2I_CORE_486
 wire  [2:0] cpu_speed_osd = 3'd0;         // P2i Lab: the 486 core times every instruction (the throttle unused)
 `else
-wire  [2:0] cpu_speed_osd = status[10:8]; // Original four OSD encodings are unchanged.
+wire  [2:0] cpu_speed_osd = status[100:98]; // status[9:8]: the video flags, as in ao486
 `endif
 wire  [1:0] buttons;
 wire [10:0] ps2_key;
@@ -854,11 +856,11 @@ system #(
 	.uma_ram             (1'b0),
 	.cpu_speed_osd      (cpu_speed_osd),
 `ifdef P2I_CORE_486
-	.pace_sel           (status[100] ? 2'd1 : 2'd2),                  // Turbo Off: 486DX-33 (1); On: 486DX2-66 (2)
+	.pace_sel           (status[101] ? 2'd1 : 2'd2),                  // Turbo Off: 486DX-33 (1); On: 486DX2-66 (2)
 `elsif P2I_CORE_FAST
 	.pace_sel           (2'd0),                                      // Fast: no Intel486 durations
 `else
-	.pace_sel           ((status[99:98] == 2'd3) ? 2'd0 : status[99:98]),
+	.pace_sel           ((status[103:102] == 2'd3) ? 2'd0 : status[103:102]),
 `endif
 	.fast_off           (status[95]),
 	.cache_off          (status[96]),
@@ -873,7 +875,7 @@ system #(
 	.video_g             (core_g),
 	.video_b             (core_b),
 	.video_f60           (video_f60),
-	.video_border        (status[54]),   // OSD "Border" (oM), hidden by default as on ao486
+	.video_border        (status[55]),   // OSD "Border" (oN), on ao486's bit; hidden by default as there
 	.video_scanline_req  (1'b0),
 	.video_scanline_ready(),
 	.video_scanline_frame_start(1'b0),
@@ -901,7 +903,7 @@ system #(
 	.sample_sb_r         (sample_sb_r),
 	.sample_opl_l        (sample_opl_l),
 	.sample_opl_r        (sample_opl_r),
-	.sound_fm_mode       (~status[57]),
+	.sound_fm_mode       (~status[60]),
 	.sound_cms_en        (1'b0),
 	.speaker_out         (speaker_out),
 	.sbp                 (sbp),
@@ -1219,7 +1221,7 @@ always @(posedge clk_sys) begin
 	fb_stride   <= {vga_stride, 3'b000};
 	fb_height   <= vga_flags[3] ? {2'b0, vga_height[10:1]} : {1'b0, vga_height};   // undo vertical doublescan
 	fb_fmt[2:0] <= (vga_flags[1:0] == 2'd3) ? 3'b101 : (vga_flags[1:0] == 2'd2) ? 3'b100 : 3'b011; // 011=8bpp 100=16bpp 101=24bpp
-	fb_fmt[4:3] <= {~status[5], ~status[6]}; // Match ao486's BGR/RGB and 1555/565 controls.
+	fb_fmt[4:3] <= {~status[8], ~status[9]}; // ao486's BGR/RGB and 1555/565 controls, on its bits
 	fb_off      <= vga_off;
 end
 assign FB_EN          = fb_en;
