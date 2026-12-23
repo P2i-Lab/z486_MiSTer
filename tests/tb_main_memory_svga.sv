@@ -339,13 +339,14 @@ module tb_main_memory_svga #(parameter ENABLE_SHARED_MAILBOX = 0);
         cpu_valid = 0;
         $display("PASS: configured RAM size is enforced as a physical decode limit");
 
-        // P2i Lab (mirr): the last 256 KB of the address space show the BIOS at 00FC0000h, in RAM at
-        // every size; no other address above the RAM reaches it. (Looked at between two clocks.)
+        // P2i Lab (romlow): no address above the RAM reaches it, the last 256 KB of the address space neither
+        // (they showed the BIOS, copied to 00FC0000h). (Looked at between two clocks.)
         for (integer s = 0; s < 4; s++) begin
             ram_size = 2'(s);
-            decode_check(32'hFFFC_0000, 1, 32'h00FC_0000);
-            decode_check(32'hFFFF_FFF0, 1, 32'h00FF_FFF0);
-            decode_check(32'hFFFE_1234 & ~32'd3, 1, 32'h00FE_1234 & ~32'd3);
+            decode_check(32'hFFFC_0000, 0, 0);
+            decode_check(32'hFFFF_FFF0, 0, 0);
+            decode_check(32'hFFFE_1234 & ~32'd3, 0, 0);
+            decode_check(32'h000F_FFF0, 1, 32'h000F_FFF0);
             decode_check(32'hFFFB_FFFC, 0, 0);
             decode_check(32'hFEFC_0000, 0, 0);
             decode_check(32'h7FFC_0000, 0, 0);
@@ -355,7 +356,7 @@ module tb_main_memory_svga #(parameter ENABLE_SHARED_MAILBOX = 0);
             decode_check(32'h000A_0000, 0, 0);      // video memory
         end
         ram_size = 3;
-        $display("PASS: the BIOS mirror at FFFC0000h and the RAM's end, at the four sizes");
+        $display("PASS: the RAM's end at the four sizes, nothing at FFFC0000h");
 
         // ------------------------------------------------------------------
         // F1 - the DDR3 read must be HELD until the slave is not busy in the

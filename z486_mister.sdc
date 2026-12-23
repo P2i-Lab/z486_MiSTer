@@ -7,6 +7,12 @@ set_false_path -from [get_registers {*cpu_reset_n*}]
 set_false_path -from [get_registers {*reset_sync_r*}]
 set_false_path -from [get_registers {*boot_done*}]
 
+# P2i Lab (ramheld, 2026-12-23): the installed RAM's size and the SDRAM module's size stand still from one full reset of the machine to the next
+# (system.sv; Main sends the module's size before it lets the first reset go).
+set_false_path -from [get_registers {*ram_size_held*}]
+set_false_path -from [get_registers {*z486_cpu|ram_size_r*}]
+set_false_path -from [get_registers {*hps_io|sdram_sz*}]
+
 # The segmentation adder (seg_linear) reaches the early-read accept
 # (early_rd_present) only through the mem_linear_addr mux's complex/microcode
 # leg, but early_rd_present requires the NON-complex demand leg (linear_early).

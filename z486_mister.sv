@@ -163,7 +163,7 @@ localparam CONF_STR = {
 	"P2o6,IDE 1-0 CD Hot-Swap,Yes,No;",
 	"P2o7,IDE 1-1 CD Hot-Swap,No,Yes;",
 	"P2-;",
-	"P2oTU,RAM Size,64MB,128MB,16MB,32MB;", // Lowercase 'o' maps T/U to status[62:61].
+	"P2oTU,RAM Size (at reset),64MB,128MB,16MB,32MB;", // Lowercase 'o' maps T/U to status[62:61]. P2i Lab (ramheld): at a reset.
 	"P2-;",
 	"P2O[102:101],NE2000 Network,Off,300h IRQ 3,300h IRQ 9;",
 	"P2-;",

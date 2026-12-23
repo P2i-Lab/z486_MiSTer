@@ -1913,12 +1913,11 @@ int main(int argc, char** argv) {
 			// BIOS and restore stub) replaces the staged ROMs and RAM.
 			try {
 				const vector<uint8_t> image = read_file(load_ram_path);
-				// The boot copier moves 0xC0000-0xFFFFF from DDR into SDRAM
-				// (and its BIOS mirror at 0xFC0000); the rest goes straight
-				// into the SDRAM model.
+				// The boot copier moves 0xC0000-0xFFFFF from DDR into SDRAM;
+				// the rest goes straight into the SDRAM model.
 				ddr_write(0, image);
 				auto& guest = tb.z486_mister_sim->simulated_de10_guest_memory__DOT__memory__DOT__mem;
-				const size_t limit = std::min<size_t>(image.size(), 0xFC0000);
+				const size_t limit = image.size();
 				for (size_t a = 0; a + 1 < limit; a += 2) {
 					if (a >= 0xC0000 && a < 0x100000) continue;
 					guest[a >> 1] =

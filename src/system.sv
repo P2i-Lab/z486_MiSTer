@@ -274,6 +274,15 @@ reg [15:0] rst /* synthesis syn_preserve = "true" */;
 always @(posedge clk_sys)
 	rst <= {16{reset}};
 
+// P2i Lab (ramheld, 2026-12-23): THE INSTALLED RAM'S SIZE STANDS STILL BETWEEN TWO RESETS. The menu's RAM Size acted at once on the running
+// machine: whoever went from 64 to 32 MB passed through 128 and 16, and all above lost its contents under the program; the core
+// knew it from the next clock on, its TLB later. The memory, the CMOS and the core now take it together while the machine is in reset
+// (not at a CPU reset of its own, after a triple fault: the RAM stays). Main gives the module's size and the saved
+// settings before it lets the reset go. This is also why z486_mister.sdc may leave these registers out of the timing.
+(* preserve *) reg [1:0] ram_size_held = 2'd2;
+always @(posedge clk_sys)
+	if (rst[13]) ram_size_held <= ram_size;
+
 wire ide0_reset = rst[3];
 wire ide1_reset = rst[5];
 
@@ -307,7 +316,7 @@ reg         cpu_reset_n;
 reg  [3:0]  cpu_warm_reset_count;
 reg [63:0]  boot_read_data;
 reg [31:0]  boot_dest_addr;
-reg  [1:0]  boot_write_phase;
+reg         boot_write_phase;
 reg         ddram_rd_r;
 
 // Debug registers for LED indicators
@@ -348,8 +357,6 @@ localparam BOOT_DDR_REQ    = 1;
 localparam BOOT_DDR_WAIT   = 2;
 localparam BOOT_WRITE_COPY = 3;
 localparam BOOT_COMPLETE   = 4;
-
-localparam [31:0] BIOS_MIRROR_BASE = 32'h00FC0000;
 
 wire [15:0] mgmt_fdd_readdata;
 wire [15:0] mgmt_ide0_readdata;
@@ -531,13 +538,14 @@ z486 #(
     .ENABLE_DEVICE_MMIO(ENABLE_VOODOO),
     .DEVICE_MMIO_MASK(32'hff00_0000),
     .DIN_MEM(1),                        // P2i Lab (dinmem)
+    .RESET_CS_BASE(32'h000F_0000),      // P2i Lab (romlow, below: the boot loader)
     .CLOCK_RATE_MHZ(CPU_CLOCK_MHZ)
 ) z486_cpu (
     .clk               (clk_sys),
     .reset_n           (cpu_reset_n),
     .device_mmio_enable(zsst_pci_memory_enable),
     .device_mmio_base  (zsst_pci_bar0_base),
-    .ram_size          (ram_size),      // P2i Lab (ramin): nothing beyond the installed RAM is kept in the data cache
+    .ram_size          (ram_size_held), // P2i Lab (ramin): nothing beyond the installed RAM is kept in the data cache
     .addr              (cpu_addr),
     .be                (cpu_be),
     .burstcount        (cpu_burstcount),
@@ -624,11 +632,7 @@ wire cpu_mem_write = cpu_write;
 // A20 gating now lives inside z486_cpu (masked BEFORE the L1 caches via a20_mask),
 // so cpu_addr is already A20-gated here — no second mask needed.
 wire [31:0] cpu_byte_addr_raw = {cpu_addr, 2'b00};
-// Mirror the high 256 KiB reset-vector region to the copied ROM image.
-wire is_bios_mirror_alias = &cpu_byte_addr_raw[31:18];    // 0xFFFC0000+
-wire [31:0] cpu_byte_addr = is_bios_mirror_alias
-                          ? (BIOS_MIRROR_BASE + {14'd0, cpu_byte_addr_raw[17:0]})
-                          : cpu_byte_addr_raw;
+wire [31:0] cpu_byte_addr = cpu_byte_addr_raw;           // P2i Lab (romlow): no second view of the BIOS
 wire cpu_zsst_hit = ENABLE_VOODOO && zsst_pci_memory_enable &&
                     ((cpu_byte_addr & 32'hff00_0000) ==
                      (zsst_pci_bar0_base & 32'hff00_0000));
@@ -711,7 +715,6 @@ wire        dma_mem_ready;  // forward declaration (used in snoop_valid below)
 
 // Mux: during boot, the SD boot writer goes directly to main_memory; after
 // boot, CPU memory traffic reaches main_memory directly.
-// P2i Lab (mirr): the CPU's address before the BIOS mirror, which main_memory applies itself
 assign mm_addr       = boot_done ? cpu_byte_addr_raw : sd_avm_address;
 assign mm_din        = boot_done ? avm_writedata     : sd_avm_writedata;
 assign mm_be         = boot_done ? avm_byteenable    : sd_avm_byteenable;
@@ -721,9 +724,9 @@ assign mm_valid      = boot_done ? avm_valid         : sd_avm_write;
 assign mm_write      = boot_done ? avm_write         : 1'b1;
 // P2i Lab (ramsel): mm_valid and mm_addr before the select of the request's source, for
 // main_memory's decode: the CPU's three sources (none is valid when its address is the Voodoo's,
-// after the BIOS mirror as in cpu_zsst_hit) and the boot writer
+// as in cpu_zsst_hit) and the boot writer
 function src_not_zsst(input [31:13] a, input en, input [31:24] bar);
-    src_not_zsst = !(ENABLE_VOODOO && en && (((&a[31:18]) ? 8'h00 : a[31:24]) == bar));
+    src_not_zsst = !(ENABLE_VOODOO && en && (a[31:24] == bar));
 endfunction
 wire  [3:0] mm_src_v = {!boot_done && sd_avm_write,
                         boot_done && cpu_src_v[2] && src_not_zsst(cpu_src_i, zsst_pci_memory_enable, zsst_pci_bar0_base[31:24]),
@@ -761,7 +764,7 @@ main_memory #(.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX), .SRC_DECODE(1'b1)) 
     .cpu_src_v         (mm_src_v),      // P2i Lab (ramsel)
     .cpu_src_a         (mm_src_a),
     .cpu_write         (mm_write),
-    .ram_size          (ram_size),
+    .ram_size          (ram_size_held), // P2i Lab (ramheld)
 
     // SDRAM interface (valid/ready)
 	.mem_addr          (mem_address),
@@ -864,13 +867,9 @@ assign ext_mem0_burstcount = mem_burstcount;
 assign ext_mem0_line_read   = mem_line_read;
 assign ext_mem0_valid      = mem_valid;
 assign ext_mem0_write      = mem_we;
-// P2i Lab (bisel): as main_memory's mem_addr: the BIOS mirror clears bits 31:24
-function [26:10] src_bank_bits(input [31:10] a);
-    src_bank_bits = {a[26:24] & {3{!(&a[31:18])}}, a[23:10]};
-endfunction
+// P2i Lab (bisel): as main_memory's mem_addr, the address itself (romlow: a second view of the BIOS cleared bits 31:24)
 assign ext_mem0_src_s      = mm_src_v;
-assign ext_mem0_src_a      = {src_bank_bits(sd_avm_address[31:10]),    src_bank_bits({cpu_src_i, cpu_src_il}),
-                              src_bank_bits({cpu_src_d, cpu_src_dl}), src_bank_bits({cpu_src_x, cpu_src_xl})};
+assign ext_mem0_src_a      = {sd_avm_address[26:10], {cpu_src_i[26:13], cpu_src_il}, {cpu_src_d[26:13], cpu_src_dl}, {cpu_src_x[26:13], cpu_src_xl}};
 
 assign ext_mem1_addr       = {8'h00, dma_held_addr};
 assign ext_mem1_din        = dma_mem_din;
@@ -1380,7 +1379,7 @@ rtc #(
 	.mgmt_writedata    (mgmt_writedata[7:0]),
 
 	.bootcfg           ({bootcfg[5:2], bootcfg[1:0] ? bootcfg[1:0] : {~fdd0_inserted, fdd0_inserted}}),
-	.ram_size          (ram_size),
+	.ram_size          (ram_size_held), // P2i Lab (ramheld)
 	.fpu_off           (x87_off),
 
 	.irq               (irq_8)
@@ -1769,7 +1768,14 @@ assign img_buff_wr   = 1'b0;
 // Boot loader FSM
 // Main_MiSTer stages ROM bytes in the ao486-compatible shared DDR window
 // 0x300C0000-0x300FFFFF. On every reset, copy that 256 KiB image into the
-// writable low ROM/RAM window and the high reset-vector mirror in SDRAM.
+// low ROM window in SDRAM (the core drops the writes to it: PROTECT_UMA_ROM).
+//
+// P2i Lab (romlow, 2026-12-23): THAT COPY IS THE ONLY ONE. A second one, for the reset address FFFFFFF0h, lay at 00FC0000h, in the
+// extended memory that the BIOS gives to the programs: whatever filled the RAM up to 16 MB overwrote it, and a processor reset
+// without a reset of the machine (a triple fault, as some programs make one on purpose) then ran what they had left there.
+// Writes to the last 256 KB of the address space went there too, behind the data cache. The core now starts at 000FFFF0h
+// (RESET_CS_BASE), the same code at the same CS:IP; at FFFC0000h there is no memory any more. No program was found that reads
+// the BIOS there. The memory's address loses the gates that made that second view.
 //
 always @(posedge clk_sys) begin
     if (rst[13]) begin
@@ -1780,7 +1786,7 @@ always @(posedge clk_sys) begin
         boot_addr <= 32'd0;
         boot_read_data <= 64'd0;
         boot_dest_addr <= 32'd0;
-        boot_write_phase <= 2'd0;
+        boot_write_phase <= 1'b0;
         ddram_rd_r <= 1'b0;
         sd_avm_address <= 32'd0;
         sd_avm_writedata <= 32'd0;
@@ -1826,7 +1832,7 @@ always @(posedge clk_sys) begin
                 if (ddram_dout_ready) begin
                     boot_read_data <= ddram_dout;
                     boot_dest_addr <= 32'h000C0000 + boot_addr;
-                    boot_write_phase <= 2'd0;
+                    boot_write_phase <= 1'b0;
                     debug_boot_stage <= 3;
 
                     if (!vga_bios_sig_checked && boot_addr == 32'd0) begin
@@ -1840,31 +1846,20 @@ always @(posedge clk_sys) begin
             end
 
             BOOT_WRITE_COPY: begin
-                case (boot_write_phase)
-                    2'd0: begin
-                        sd_avm_address <= boot_dest_addr;
-                        sd_avm_writedata <= boot_read_data[31:0];
-                    end
-                    2'd1: begin
-                        sd_avm_address <= boot_dest_addr + 32'd4;
-                        sd_avm_writedata <= boot_read_data[63:32];
-                    end
-                    2'd2: begin
-                        sd_avm_address <= BIOS_MIRROR_BASE + boot_addr;
-                        sd_avm_writedata <= boot_read_data[31:0];
-                    end
-                    default: begin
-                        sd_avm_address <= BIOS_MIRROR_BASE + boot_addr + 32'd4;
-                        sd_avm_writedata <= boot_read_data[63:32];
-                    end
-                endcase
+                if (!boot_write_phase) begin                                       // (romlow: two writes, no longer four)
+                    sd_avm_address <= boot_dest_addr;
+                    sd_avm_writedata <= boot_read_data[31:0];
+                end else begin
+                    sd_avm_address <= boot_dest_addr + 32'd4;
+                    sd_avm_writedata <= boot_read_data[63:32];
+                end
 
                 sd_avm_byteenable <= 4'b1111;
                 sd_avm_write <= 1'b1;
 
                 if (mm_ready) begin
-                    if (boot_write_phase != 2'd3) begin
-                        boot_write_phase <= boot_write_phase + 2'd1;
+                    if (!boot_write_phase) begin
+                        boot_write_phase <= 1'b1;
                     end else if (boot_addr == 32'h0003FFF8) begin
                         bios_loaded <= 1'b1;
                         debug_boot_stage <= 4;

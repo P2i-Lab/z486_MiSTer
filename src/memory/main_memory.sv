@@ -22,7 +22,7 @@ module main_memory #(
 ) (
     input             clk,
     input             reset,
-    input      [31:0] cpu_addr,         // before the BIOS mirror (cpu_mirror below)
+    input      [31:0] cpu_addr,
     input      [31:0] cpu_din,
     output reg [31:0] cpu_dout,
     output            cpu_resp_valid,   // read data available (pulse)
@@ -126,23 +126,18 @@ function automatic ram_address_in_range(input [31:0] address, input [1:0] size);
                          ~|address[31:27];
 endfunction
 
-// P2i Lab (mirr, timing, 2026-12-16): the 256 KB at FFFC0000h show the BIOS copied at 00FC0000h
-// (system.sv's BIOS_MIRROR_BASE). system.sv used to change the address in front of this module: the
-// 14-bit test of the mirror stood in the path of every request, before the VGA and RAM decodes and
-// the SDRAM's bank select. A mirrored address has bits 23:18 set, as 00FC0000h has: only bits 31:24
-// change, and the decodes below are the same on the two addresses but for the RAM's range.
-wire cpu_mirror = &cpu_addr[31:18];
-wire cpu_in_ram = cpu_mirror || ram_address_in_range(cpu_addr, ram_size);
+// P2i Lab (romlow, 2026-12-23): no second view of the BIOS at FFFC0000h any more (system.sv, the boot loader): the RAM's range is all
+wire cpu_in_ram = ram_address_in_range(cpu_addr, ram_size);
 
 // SDRAM path: pass through when not VGA region and VGA FSM is idle
-assign mem_addr       = {cpu_addr[31:24] & {8{!cpu_mirror}}, cpu_addr[23:0]};
+assign mem_addr       = cpu_addr;
 assign mem_din        = cpu_din;
 assign mem_be         = cpu_be;
 assign mem_burstcount = cpu_burstcount;
 assign mem_line_read  = cpu_line_read;
 // (ramsel) cpu_in_ram, vga_rgn and shared_rgn of one source (bits 31:13 are enough)
 function automatic ram_request(input [31:13] a, input [1:0] size, input [1:0] mask, input [1:0] cmp);
-    ram_request = ((&a[31:18]) || ram_address_in_range({a, 13'd0}, size)) &&
+    ram_request = ram_address_in_range({a, 13'd0}, size) &&
                   !((a[31:17] == 15'h5) && ((a[16:15] & mask) == cmp)) &&
                   !(ENABLE_SHARED_MAILBOX && (a == 19'h67));
 endfunction
@@ -150,7 +145,7 @@ endfunction
 // made per source: the one of the selected address stood between the data cache's request, which only selects that address,
 // and the paging unit's registers, which wait for the acceptance. Check "P2I UNMSEL MISMATCH" (simulation).
 function automatic ram_unmapped(input [31:13] a, input [1:0] size, input [1:0] mask, input [1:0] cmp);
-    ram_unmapped = !((&a[31:18]) || ram_address_in_range({a, 13'd0}, size)) &&
+    ram_unmapped = !ram_address_in_range({a, 13'd0}, size) &&
                    !((a[31:17] == 15'h5) && ((a[16:15] & mask) == cmp)) &&
                    (a[31:22] != 10'h03E) &&
                    !(ENABLE_SHARED_MAILBOX && (a == 19'h67));
