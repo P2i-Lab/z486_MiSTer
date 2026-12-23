@@ -537,6 +537,7 @@ z486 #(
     .reset_n           (cpu_reset_n),
     .device_mmio_enable(zsst_pci_memory_enable),
     .device_mmio_base  (zsst_pci_bar0_base),
+    .ram_size          (ram_size),      // P2i Lab (ramin): nothing beyond the installed RAM is kept in the data cache
     .addr              (cpu_addr),
     .be                (cpu_be),
     .burstcount        (cpu_burstcount),
@@ -550,7 +551,8 @@ z486 #(
     .req_src_il        (cpu_src_il),
     .din               (cpu_din_z),
     .din_mem           (ext_mem0_dout), // P2i Lab (dinmem, timing only): the memory's answer before the selects below. The
-                                        // core looks at it only in the clocks in which a cache line's dwords come.
+                                        // core looks at it only in the clocks in which a data cache line's dwords come: they are
+                                        // always the RAM's (ramin: no line beyond ram_size nor of the VGA window is filled).
     .line_din          (cpu_line_din),
     .dout              (cpu_dout_z),
     .valid             (cpu_valid),
