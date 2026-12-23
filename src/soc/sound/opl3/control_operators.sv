@@ -52,6 +52,7 @@ module control_operators
     input wire reset,
     input wire sample_clk_en,
     input var opl3_reg_wr_t opl3_reg_wr,
+    input var opl3_reg_wr_t reg_wr_early,
     input wire [REG_CONNECTION_SEL_WIDTH-1:0] connection_sel,
     input wire is_new,
     input wire ryt,
@@ -96,6 +97,12 @@ module control_operators
     logic [REG_ENV_WIDTH-1:0] rr;    // release rate
     logic [REG_WS_WIDTH-1:0] ws;     // waveform select
     logic [$clog2('h16)-1:0] operator_mem_rd_address;
+    logic next_bank_num;
+    logic [OP_NUM_WIDTH-1:0] next_op_num;
+    // the 4-operator selection as it will be after this clock (register 104h), for the read address only: from opl3_reg_wr, which loads connection_sel at
+    // this clock's end (channels.sv); reg_wr_early is a clock ahead of it and is for the memories only
+    wire [REG_CONNECTION_SEL_WIDTH-1:0] connection_sel_next = reset ? '0 : (opl3_reg_wr.valid && opl3_reg_wr.bank_num == 1 && opl3_reg_wr.address == 4) ?
+        opl3_reg_wr.data[REG_CONNECTION_SEL_WIDTH-1:0] : connection_sel;
 
     logic [REG_FNUM_WIDTH-1:0] fnum;   // f-number (scale data within the octave)
     logic [REG_BLOCK_WIDTH-1:0] block; // octave data
@@ -131,140 +138,69 @@ module control_operators
                 hh  <= opl3_reg_wr.data[0];
             end
         end
+        else if (reset)     // P2i Lab (oplrst): register BDh is 0 behind a reset, or the drums whose key bits are still 1 strike again when it ends
+            {dam, dvb, bd, sd, tom, tc, hh} <= 0;
 
     always_comb
-        if (op_num < 6)
-            operator_mem_rd_address = op_num;
-        else if (op_num < 12)
-            operator_mem_rd_address = op_num + 2;
+        if (next_op_num < 6)
+            operator_mem_rd_address = next_op_num;
+        else if (next_op_num < 12)
+            operator_mem_rd_address = next_op_num + 2;
         else
-            operator_mem_rd_address = op_num + 4;
+            operator_mem_rd_address = next_op_num + 4;
 
-    mem_multi_bank #(
-        .DATA_WIDTH(REG_FILE_DATA_WIDTH),
-        .DEPTH('h16),
-        .OUTPUT_DELAY(0),
-        .DEFAULT_VALUE(0),
-        .NUM_BANKS(NUM_BANKS)
-    ) am_vib_egt_ksr_mult_mem (
-        .clk,
-        .wea(opl3_reg_wr.valid && opl3_reg_wr.address >= 'h20 && opl3_reg_wr.address <= 'h35),
-        .reb(op_sample_clk_en),
-        .banka(opl3_reg_wr.bank_num),
-        .addra(opl3_reg_wr.address[$clog2('h16)-1:0]),
-        .bankb(bank_num),
-        .addrb(operator_mem_rd_address),
-        .dia(opl3_reg_wr.data),
-        .dob({am, vib, egt, ksr, mult})
-    );
+    // P2i Lab (oplmem, space only, 2026-12-23): THE REGISTER FILES IN MEMORY BLOCKS. They were read without a clock (18 MLABs and their choices); an
+    // operator's slot lasts two clocks and the next one is known a clock before, so they are read with the next slot's address at the edge that
+    // starts it, and written a clock earlier (reg_wr_early): the value stands in the slot's first clock, as before.
+    // one memory of 64 words, a byte lane for each of the groups 20h, 40h, 60h, 80h; read at the edge that starts the slot
+    (* ramstyle = "M10K" *) logic [3:0] [7:0] opreg [63:0] = '{default: 0};
+    logic [3:0] [7:0] opreg_q = 0;
+    (* ramstyle = "M10K" *) logic [2:0] ws_ram [63:0] = '{default: 0};
+    logic [2:0] ws_q = 0;
+    wire [5:0] opreg_wa = {reg_wr_early.bank_num, reg_wr_early.address[4:0]};
+    wire [5:0] opreg_ra = {next_bank_num, operator_mem_rd_address};
+    always_ff @(posedge clk) begin
+        for (int k = 0; k < 4; k++)
+            if (reg_wr_early.valid && reg_wr_early.address[7:5] == 3'(k + 1)) opreg[opreg_wa][k] <= reg_wr_early.data;
+        opreg_q <= opreg[opreg_ra];
+        if (reg_wr_early.valid && reg_wr_early.address[7:5] == 3'd7) ws_ram[opreg_wa] <= reg_wr_early.data[2:0];
+        ws_q <= ws_ram[opreg_ra];
+    end
+    always_comb {am, vib, egt, ksr, mult} = opreg_q[0];
+    always_comb {ksl, tl} = opreg_q[1];
+    always_comb {ar, dr} = opreg_q[2];
+    always_comb {sl, rr} = opreg_q[3];
+    always_comb ws = ws_q;
 
-    mem_multi_bank #(
-        .DATA_WIDTH(REG_FILE_DATA_WIDTH),
-        .DEPTH('h16),
-        .OUTPUT_DELAY(0),
-        .DEFAULT_VALUE(0),
-        .NUM_BANKS(NUM_BANKS)
-    ) ksl_tl_mem (
-        .clk,
-        .wea(opl3_reg_wr.valid && opl3_reg_wr.address >= 'h40 && opl3_reg_wr.address <= 'h55),
-        .reb(op_sample_clk_en),
-        .banka(opl3_reg_wr.bank_num),
-        .addra(opl3_reg_wr.address[$clog2('h16)-1:0]),
-        .bankb(bank_num),
-        .addrb(operator_mem_rd_address),
-        .dia(opl3_reg_wr.data),
-        .dob({ksl, tl})
-    );
-
-    mem_multi_bank #(
-        .DATA_WIDTH(REG_FILE_DATA_WIDTH),
-        .DEPTH('h16),
-        .OUTPUT_DELAY(0),
-        .DEFAULT_VALUE(0),
-        .NUM_BANKS(NUM_BANKS)
-    ) ar_dr_mem (
-        .clk,
-        .wea(opl3_reg_wr.valid && opl3_reg_wr.address >= 'h60 && opl3_reg_wr.address <= 'h75),
-        .reb(op_sample_clk_en),
-        .banka(opl3_reg_wr.bank_num),
-        .addra(opl3_reg_wr.address[$clog2('h16)-1:0]),
-        .bankb(bank_num),
-        .addrb(operator_mem_rd_address),
-        .dia(opl3_reg_wr.data),
-        .dob({ar, dr})
-    );
-
-    mem_multi_bank #(
-        .DATA_WIDTH(REG_FILE_DATA_WIDTH),
-        .DEPTH('h16),
-        .OUTPUT_DELAY(0),
-        .DEFAULT_VALUE(0),
-        .NUM_BANKS(NUM_BANKS)
-    ) sl_rr_mem (
-        .clk,
-        .wea(opl3_reg_wr.valid && opl3_reg_wr.address >= 'h80 && opl3_reg_wr.address <= 'h95),
-        .reb(op_sample_clk_en),
-        .banka(opl3_reg_wr.bank_num),
-        .addra(opl3_reg_wr.address[$clog2('h16)-1:0]),
-        .bankb(bank_num),
-        .addrb(operator_mem_rd_address),
-        .dia(opl3_reg_wr.data),
-        .dob({sl, rr})
-    );
-
-    mem_multi_bank #(
-        .DATA_WIDTH(REG_WS_WIDTH),
-        .DEPTH('h16),
-        .OUTPUT_DELAY(0),
-        .DEFAULT_VALUE(0),
-        .NUM_BANKS(NUM_BANKS)
-    ) ws_mem (
-        .clk,
-        .wea(opl3_reg_wr.valid && opl3_reg_wr.address >= 'hE0 && opl3_reg_wr.address <= 'hF5),
-        .reb(op_sample_clk_en),
-        .banka(opl3_reg_wr.bank_num),
-        .addra(opl3_reg_wr.address[$clog2('h16)-1:0]),
-        .bankb(bank_num),
-        .addrb(operator_mem_rd_address),
-        .dia(opl3_reg_wr.data[REG_WS_WIDTH-1:0]),
-        .dob(ws)
-    );
 
     always_comb begin
         cnt1_channel_mem_rd_address = 0;
 
         unique case (op_num)
         0, 3: begin
-            kon_block_fnum_channel_mem_rd_address = 0;
             fb_cnt0_channel_mem_rd_address = 0;
         end
         1, 4: begin
-            kon_block_fnum_channel_mem_rd_address = 1;
             fb_cnt0_channel_mem_rd_address = 1;
         end
         2, 5: begin
-            kon_block_fnum_channel_mem_rd_address = 2;
             fb_cnt0_channel_mem_rd_address = 2;
         end
         6, 9: begin
             cnt1_channel_mem_rd_address = 3;
             if (bank_num == 0) begin
-                kon_block_fnum_channel_mem_rd_address = connection_sel[0] ? 0 : 3;
                 fb_cnt0_channel_mem_rd_address = connection_sel[0] ? 0 : 3;
             end
             else begin
-                kon_block_fnum_channel_mem_rd_address = connection_sel[3] ? 0 : 3;
                 fb_cnt0_channel_mem_rd_address = connection_sel[3] ? 0 : 3;
             end
         end
         7, 10: begin
             cnt1_channel_mem_rd_address = 4;
             if (bank_num == 0) begin
-                kon_block_fnum_channel_mem_rd_address = connection_sel[1] ? 1 : 4;
                 fb_cnt0_channel_mem_rd_address = connection_sel[1] ? 1 : 4;
             end
             else begin
-                kon_block_fnum_channel_mem_rd_address = connection_sel[4] ? 1 : 4;
                 fb_cnt0_channel_mem_rd_address = connection_sel[4] ? 1 : 4;
                 cnt1_channel_mem_rd_address = 4;
             end
@@ -272,89 +208,70 @@ module control_operators
         8, 11: begin
             cnt1_channel_mem_rd_address = 5;
             if (bank_num == 0) begin
-                kon_block_fnum_channel_mem_rd_address = connection_sel[2] ? 2 : 5;
                 fb_cnt0_channel_mem_rd_address = connection_sel[2] ? 2 : 5;
             end
             else begin
-                kon_block_fnum_channel_mem_rd_address = connection_sel[5] ? 2 : 5;
-                fb_cnt0_channel_mem_rd_address = connection_sel[2] ? 2 : 5;
+                fb_cnt0_channel_mem_rd_address = connection_sel[5] ? 2 : 5;     // was [2]: corrected as in gtaylormb/opl3_fpga 8e16801a
             end
         end
         12, 15: begin
-            kon_block_fnum_channel_mem_rd_address = 6;
             fb_cnt0_channel_mem_rd_address = 6;
         end
         13, 16: begin
-            kon_block_fnum_channel_mem_rd_address = 7;
             fb_cnt0_channel_mem_rd_address = 7;
         end
         14, 17: begin
-            kon_block_fnum_channel_mem_rd_address = 8;
             fb_cnt0_channel_mem_rd_address = 8;
         end
         endcase
     end
 
-    mem_multi_bank #(
-        .DATA_WIDTH(REG_FILE_DATA_WIDTH),
-        .DEPTH('h9),
-        .OUTPUT_DELAY(0),
-        .DEFAULT_VALUE(0),
-        .NUM_BANKS(NUM_BANKS)
-    ) fnum_low_mem (
-        .clk,
-        .wea(opl3_reg_wr.valid && opl3_reg_wr.address >= 'hA0 && opl3_reg_wr.address <= 'hA8),
-        .reb(op_sample_clk_en),
-        .banka(opl3_reg_wr.bank_num),
-        .addra(opl3_reg_wr.address[$clog2('h9)-1:0]),
-        .bankb(bank_num),
-        .addrb(kon_block_fnum_channel_mem_rd_address),
-        .dia(opl3_reg_wr.data),
-        .dob(fnum[7:0])
-    );
+    always_comb begin
+        next_bank_num = next_state > NUM_OPERATORS_PER_BANK;
+        next_op_num = next_state == 0 ? 0 : next_state > NUM_OPERATORS_PER_BANK ? next_state - NUM_OPERATORS_PER_BANK - 1 : next_state - 1;
+        unique case (next_op_num)
+        0, 3:  kon_block_fnum_channel_mem_rd_address = 0;
+        1, 4:  kon_block_fnum_channel_mem_rd_address = 1;
+        2, 5:  kon_block_fnum_channel_mem_rd_address = 2;
+        6, 9:  kon_block_fnum_channel_mem_rd_address = connection_sel_next[next_bank_num ? 3 : 0] ? 0 : 3;
+        7, 10: kon_block_fnum_channel_mem_rd_address = connection_sel_next[next_bank_num ? 4 : 1] ? 1 : 4;
+        8, 11: kon_block_fnum_channel_mem_rd_address = connection_sel_next[next_bank_num ? 5 : 2] ? 2 : 5;
+        12, 15: kon_block_fnum_channel_mem_rd_address = 6;
+        13, 16: kon_block_fnum_channel_mem_rd_address = 7;
+        default: kon_block_fnum_channel_mem_rd_address = 8;
+        endcase
+    end
 
-    // store kon in separate memory that is wrapped in reset state machine, so kon goes low on
-    // reset, bringing envelope into RELEASE state
-    mem_multi_bank_reset #(
-        .DATA_WIDTH(1),
-        .DEPTH('h9),
-        .OUTPUT_DELAY(0),
-        .DEFAULT_VALUE(0),
-        .NUM_BANKS(NUM_BANKS)
-    ) kon_mem (
-        .clk,
-        .reset('0),
-        .reset_mem(reset),
-        .wea(opl3_reg_wr.valid && opl3_reg_wr.address >= 'hB0 && opl3_reg_wr.address <= 'hB8),
-        .reb(op_sample_clk_en),
-        .banka(opl3_reg_wr.bank_num),
-        .addra(opl3_reg_wr.address[$clog2('h9)-1:0]),
-        .bankb(bank_num),
-        .addrb(kon_block_fnum_channel_mem_rd_address),
-        .dia(opl3_reg_wr.data[5]),
-        .dob(kon),
-        .reset_mem_done_pulse()
-    );
 
-    localparam block_fnum_high_mem_width = $bits(block) + $bits(fnum[9:8]);
+    // the key-on bits are cleared by the same walk as today (18 words, again as long as reset lasts), one clock ahead
+    // one memory of 32 words with three lanes: A0h, B0h bits 4-0, the key-on bit; no program can write in the 18 clocks (0.7 us) of the walk behind a reset
+    (* ramstyle = "M10K" *) logic [2:0] [7:0] chreg [31:0] = '{default: 0};
+    logic [2:0] [7:0] chreg_q = 0;
+    logic walking = 0, next_walking, walk_bank = 0, next_walk_bank;
+    logic [3:0] walk = 0, next_walk;
+    always_comb begin
+        next_walking = walking; next_walk = 0; next_walk_bank = 0;
+        if (!walking) next_walking = reset;
+        else if (walk == 8) begin if (walk_bank) next_walking = 0; else next_walk_bank = 1; end
+        else begin next_walk = walk + 1'd1; next_walk_bank = walk_bank; end
+    end
+    wire [4:0] ch_wa = next_walking ? {next_walk_bank, next_walk} : {reg_wr_early.bank_num, reg_wr_early.address[3:0]};
+    wire [4:0] ch_ra = {next_bank_num, kon_block_fnum_channel_mem_rd_address};
+    wire wr_a = reg_wr_early.valid && reg_wr_early.address >= 'hA0 && reg_wr_early.address <= 'hA8;
+    wire wr_b = reg_wr_early.valid && reg_wr_early.address >= 'hB0 && reg_wr_early.address <= 'hB8;
+    always_ff @(posedge clk) begin
+        walking <= next_walking; walk <= next_walk; walk_bank <= next_walk_bank;
+        if (wr_a && !next_walking) chreg[ch_wa][0] <= reg_wr_early.data;
+        if (wr_b && !next_walking) chreg[ch_wa][1] <= reg_wr_early.data;
+        if (wr_b || next_walking) chreg[ch_wa][2] <= next_walking ? 8'd0 : {7'd0, reg_wr_early.data[5]};
+        chreg_q <= chreg[ch_ra];
+    end
+    always_comb begin
+        fnum = {chreg_q[1][1:0], chreg_q[0]};
+        block = chreg_q[1][4:2];
+        kon = chreg_q[2][0];
+    end
 
-    mem_multi_bank #(
-        .DATA_WIDTH(block_fnum_high_mem_width),
-        .DEPTH('h9),
-        .OUTPUT_DELAY(0),
-        .DEFAULT_VALUE(0),
-        .NUM_BANKS(NUM_BANKS)
-    ) block_fnum_high_mem (
-        .clk,
-        .wea(opl3_reg_wr.valid && opl3_reg_wr.address >= 'hB0 && opl3_reg_wr.address <= 'hB8),
-        .reb(op_sample_clk_en),
-        .banka(opl3_reg_wr.bank_num),
-        .addra(opl3_reg_wr.address[$clog2('h9)-1:0]),
-        .bankb(bank_num),
-        .addrb(kon_block_fnum_channel_mem_rd_address),
-        .dia(opl3_reg_wr.data[block_fnum_high_mem_width-1:0]),
-        .dob({block, fnum[9:8]})
-    );
 
     localparam fb_cnt_mem_width = $bits(fb_p1) + $bits(cnt0_p1);
 

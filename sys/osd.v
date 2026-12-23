@@ -99,11 +99,18 @@ always@(posedge clk_sys) begin
 	end
 end
 
+// P2i Lab (osdsum, space only, 2026-12-23): THE SAME MENU WITH ONE ADDER. The first line of the menu came from six subtractions of 22 bits and as
+// many shifts of the box's place, side by side, and the counters had 22 to 24 bits. One adder of 16 bits now makes the sum of the one case
+// in use, a step a pixel, again and again; the last whole one is taken at the start of the next picture. The counters hold what a picture can
+// need and stop where they could run over. All outputs are the same in every clock (compared in simulation, menu and box, all rotations,
+// commands anywhere in the picture and in the blanking), but for a command of the ARM in the last few pixels before a picture: as if some pixels later.
+// pixel enable: the picture's width in clocks / 512 (/ 256 turned): 13 bits hold 8191 clocks
 (* direct_enable *) reg ce_pix;
 always @(posedge clk_video) begin
-	reg [21:0] cnt = 0;
-	reg [21:0] pixsz, pixcnt;
+	reg [12:0] cnt = 0;
+	reg  [4:0] pixsz, pixcnt;
 	reg deD;
+	reg [12:0] w;
 
 	cnt <= cnt + 1'd1;
 	deD <= de_in;
@@ -115,41 +122,46 @@ always @(posedge clk_video) begin
 	if(~deD && de_in) cnt <= 0;
 
 	if(deD && ~de_in) begin
-		pixsz  <= (((cnt+1'b1) >> (9-rot[0])) > 1) ? (((cnt+1'b1) >> (9-rot[0])) - 1'd1) : 22'd0;
+		w = cnt + 1'b1;
+		pixsz  <= rot[0] ? ((|w[12:9]) ? w[12:8] - 5'd1 : 5'd0) : ((|w[12:10]) ? {1'b0, w[12:9]} - 5'd1 : 5'd0);
 		pixcnt <= 0;
 	end
 end
 
 reg  [2:0] osd_de;
 reg        osd_pixel;
-reg [21:0] v_cnt;
+reg [11:0] v_cnt;
 reg        v_cnt_h, v_cnt_1, v_cnt_2, v_cnt_3, v_cnt_4;
-reg [21:0] v_osd_start_h, v_osd_start_1, v_osd_start_2, v_osd_start_3, v_osd_start_4, v_osd_start_5;
-reg [21:0] v_info_start_h, v_info_start_1, v_info_start_2, v_info_start_3, v_info_start_4, v_info_start_5;
 
-wire [21:0] osd_h_hdr = (info || rot) ? osd_h : (osd_h + OSD_HDR);
+wire [8:0] osd_h_hdr = (info || rot) ? osd_h[8:0] : (osd_h[8:0] + OSD_HDR[8:0]);
 
-// pipeline the comparisons a bit
+// which of the six cases: h (half), 1, 2, 3, 4, 5 lines of the picture for one of the menu
+wire c_h = v_cnt_h;
+wire c_1 = v_cnt_1 | (rot[0] & v_cnt_2);
+wire c_2 = rot[0] ? v_cnt_3 : v_cnt_2;
+wire c_3 = rot[0] ? v_cnt_4 : v_cnt_3;
+wire c_4 = rot[0] | v_cnt_4;
+wire [2:0] m = c_h ? 3'd0 : c_1 ? 3'd1 : c_2 ? 3'd2 : c_3 ? 3'd3 : c_4 ? 3'd4 : 3'd5;
+
+// the first line of the menu, one addition per pixel, again and again (a command of the ARM can come in the blanking between two pictures too);
+// v_top holds the last whole sum: the picture's lines less 2m times half the menu's height, or m times the box's place
+reg [15:0] v_sum, v_top;
+reg  [3:0] v_n;
 always @(posedge clk_video) if(ce_pix) begin
-	v_cnt_h <= v_cnt <= osd_t;
+	v_cnt_h <= v_cnt <= osd_t[11:0];
 	v_cnt_1 <= v_cnt < 320;
 	v_cnt_2 <= v_cnt < 640;
 	v_cnt_3 <= v_cnt < 960;
 	v_cnt_4 <= v_cnt < 1280;
-
-	v_osd_start_h <= (v_cnt-(osd_h_hdr>>1))>>1;
-	v_osd_start_1 <= (v_cnt-osd_h_hdr)>>1;
-	v_osd_start_2 <= (v_cnt-(osd_h_hdr<<1))>>1;
-	v_osd_start_3 <= (v_cnt-(osd_h_hdr + (osd_h_hdr<<1)))>>1;
-	v_osd_start_4 <= (v_cnt-(osd_h_hdr<<2))>>1;
-	v_osd_start_5 <= (v_cnt-(osd_h_hdr + (osd_h_hdr<<2)))>>1;
-
-	v_info_start_h <= rot[0] ? infox : infoy;
-	v_info_start_1 <= rot[0] ? infox : infoy;
-	v_info_start_2 <= rot[0] ? (infox<<1) : (infoy<<1);
-	v_info_start_3 <= rot[0] ? (infox + (infox << 1)) : (infoy + (infoy << 1));
-	v_info_start_4 <= rot[0] ? (infox << 2) : (infoy << 2);
-	v_info_start_5 <= rot[0] ? (infox + (infox << 2)) : (infoy + (infoy << 2));
+	if(|v_n) begin
+		v_sum <= info ? v_sum + {4'd0, rot[0] ? infox[11:0] : infoy[11:0]} : v_sum - {8'd0, osd_h_hdr[8:1]};
+		v_n   <= v_n - 1'd1;
+	end
+	else begin
+		v_top <= v_sum;
+		v_sum <= info ? 16'd0 : {4'd0, v_cnt};
+		v_n   <= info ? ((m == 0) ? 4'd1 : {1'b0, m}) : ((m == 0) ? 4'd1 : {m, 1'b0});
+	end
 end
 
 always @(posedge clk_video) begin
@@ -157,52 +169,54 @@ always @(posedge clk_video) begin
 	reg  [2:0] osd_div;
 	reg  [2:0] multiscan;
 	reg  [7:0] osd_byte; 
-	reg [23:0] h_cnt;
-	reg [21:0] dsp_width;
-	reg [21:0] osd_vcnt;
-	reg [21:0] h_osd_start;
-	reg [21:0] v_osd_start;
-	reg [21:0] osd_hcnt;
-	reg [21:0] osd_hcnt2;
+	reg [14:0] h_cnt;
+	reg [11:0] dsp_width;
+	reg [11:0] osd_vcnt;
+	reg [15:0] h_osd_start;
+	reg [15:0] v_osd_start;
+	reg [10:0] osd_hcnt;          // bit 10 stays set: beyond every width
+	reg  [9:0] osd_hcnt2;
 	reg        osd_de1,osd_de2;
 	reg  [1:0] osd_en;
 	reg        f1;
 	reg        half;
 	reg        new_frame;
+	reg [12:0] diff;
 
 	if(ce_pix) begin
 
-		// P2i Lab (timing): h_cnt > 4 * dsp_width, the blanking between two pictures, worked out a pixel ahead: the 24-bit
+		// P2i Lab (timing): h_cnt > 4 * dsp_width, the blanking between two pictures, worked out a pixel ahead: the
 		// comparison stood before f1, multiscan and osd_en at the rising edge of de. Same value there: h_cnt has only
 		// counted since the edge before, and dsp_width was set at the falling edge.
-		new_frame <= (h_cnt >= {dsp_width, 2'b00});
+		new_frame <= (h_cnt >= {1'b0, dsp_width, 2'b00});
 
 		deD <= de_in;
 		if(~&h_cnt) h_cnt <= h_cnt + 1'd1;
 
-		if(~&osd_hcnt)  osd_hcnt  <= osd_hcnt + 1'd1;
+		osd_hcnt  <= {osd_hcnt[10] | (&osd_hcnt[9:0]), osd_hcnt[9:0] + 1'd1};
 		if(~&osd_hcnt2) osd_hcnt2 <= osd_hcnt2 + 1'd1;
 
-		if (h_cnt == h_osd_start) begin
-			osd_de[0] <= osd_en[1] && osd_h && (
+		if ({1'b0, h_cnt} == h_osd_start) begin
+			osd_de[0] <= osd_en[1] && osd_h[8:0] && (
 		                  osd_vcnt[11] ? (osd_vcnt[7] && (osd_vcnt[6:0] >= 4) && (osd_vcnt[6:0] < 19)) :
-								(info && (rot == 3)) ? !osd_vcnt[21:8] :
-			               (osd_vcnt < osd_h)
+								(info && (rot == 3)) ? !osd_vcnt[11:8] :
+			               (osd_vcnt < {3'd0, osd_h[8:0]})
 								);
 			osd_hcnt <= 0;
 			osd_hcnt2 <= 0;
-			if(info && rot == 1) osd_hcnt2 <= 22'd128-infoh;
+			if(info && rot == 1) osd_hcnt2 <= 10'd128 - {1'b0, infoh};
 		end
-		if (osd_hcnt+1 == osd_w) osd_de[0] <= 0;
+		if ({1'b0, osd_hcnt[9:0]} + 11'd1 == {2'b00, osd_w[8:0]} && !osd_hcnt[10]) osd_de[0] <= 0;
 
 		// falling edge of de
-		if(!de_in && deD) dsp_width <= h_cnt[21:0];
+		if(!de_in && deD) dsp_width <= h_cnt[11:0];
 
 		// rising edge of de
 		if(de_in && !deD) begin
 			h_cnt <= 0;
 			v_cnt <= v_cnt + 1'd1;
-			h_osd_start <= info ? (rot[0] ? infoy : infox) : (((dsp_width - osd_w)>>1) - 2'd2);
+			diff = {1'b0, dsp_width} - {4'd0, osd_w[8:0]};
+			h_osd_start <= info ? {4'd0, rot[0] ? infoy[11:0] : infox[11:0]} : ({diff[12], 3'b000, diff[12:1]} - 16'd2);
 
 			if(new_frame) begin
 				v_cnt <= 1;
@@ -212,32 +226,9 @@ always @(posedge clk_video) begin
 					osd_en <= (osd_en << 1) | osd_enable;
 					if(~osd_enable) osd_en <= 0;
 
-					half <= 0;
-					if(v_cnt_h) begin
-						multiscan <= 0;
-						v_osd_start <= info ? v_info_start_h : v_osd_start_h;
-						half <= 1;
-					end
-					else if(v_cnt_1 | (rot[0] & v_cnt_2)) begin
-						multiscan <= 0;
-						v_osd_start <= info ? v_info_start_1 : v_osd_start_1;
-					end
-					else if(rot[0] ? v_cnt_3 : v_cnt_2) begin
-						multiscan <= 1;
-						v_osd_start <= info ? v_info_start_2 : v_osd_start_2;
-					end
-					else if(rot[0] ? v_cnt_4 : v_cnt_3) begin
-						multiscan <= 2;
-						v_osd_start <= info ? v_info_start_3 : v_osd_start_3;
-					end
-					else if(rot[0] | v_cnt_4) begin
-						multiscan <= 3;
-						v_osd_start <= info ? v_info_start_4 : v_osd_start_4;
-					end
-					else begin
-						multiscan <= 4;
-						v_osd_start <= info ? v_info_start_5 : v_osd_start_5;
-					end
+					half <= (m == 0);
+					multiscan <= (m == 0) ? 3'd0 : m - 3'd1;
+					v_osd_start <= info ? v_top : {v_top[15], v_top[15:1]};
 				end
 			end
 
@@ -247,9 +238,9 @@ always @(posedge clk_video) begin
 				if(~osd_vcnt[10]) osd_vcnt <= osd_vcnt + 1'd1 + half;
 				if(osd_vcnt == 'b100010011111 && ~info) osd_vcnt <= 0;
 			end
-			if(v_osd_start == v_cnt) begin
+			if(v_osd_start == {4'd0, v_cnt}) begin
 				{osd_div,osd_vcnt} <= 0;
-				if(info && rot == 3) osd_vcnt <= 22'd256-infow;
+				if(info && rot == 3) osd_vcnt <= 12'd256 - {3'd0, infow};
 				else if(OSD_HDR && !rot) osd_vcnt <= {~info, 3'b000, ~info, 7'b0000000};
 			end
 		end

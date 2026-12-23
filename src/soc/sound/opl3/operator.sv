@@ -51,6 +51,8 @@ module operator
     input wire is_new,
     input wire [BANK_NUM_WIDTH-1:0] bank_num,
     input wire [OP_NUM_WIDTH-1:0] op_num,
+    input wire next_bank_num,                      // P2i Lab (oplmem): the operator of the next slot (envelope_generator.sv)
+    input wire [OP_NUM_WIDTH-1:0] next_op_num,
     input wire [REG_FNUM_WIDTH-1:0] fnum,
     input wire [REG_MULT_WIDTH-1:0] mult,
     input wire [REG_BLOCK_WIDTH-1:0] block,

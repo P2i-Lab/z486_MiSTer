@@ -57,6 +57,7 @@ module host_if
     input wire [REG_FILE_DATA_WIDTH-1:0] din,
     output logic [REG_FILE_DATA_WIDTH-1:0] dout = 0,
     output opl3_reg_wr_t opl3_reg_wr = 0,
+    output opl3_reg_wr_t reg_wr_early,
     input wire [REG_FILE_DATA_WIDTH-1:0] status,
     output logic force_timer_overflow
 );
@@ -99,6 +100,14 @@ module host_if
 		.o_rd_data({opl3_address, opl3_data}),
 		.o_rd_empty(opl3_fifo_empty)
 	);
+
+    // P2i Lab (oplmem, 2026-12-23): the write as it will be in the next clock: for memories whose read address is registered
+    always_comb begin
+        reg_wr_early.valid = !opl3_fifo_empty && opl3_address[0] && !reset;
+        reg_wr_early.bank_num = opl3_reg_wr.bank_num;
+        reg_wr_early.address = opl3_reg_wr.address;
+        reg_wr_early.data = opl3_data;
+    end
 
     always_ff @(posedge clk) begin
         opl3_reg_wr.valid <= 0;

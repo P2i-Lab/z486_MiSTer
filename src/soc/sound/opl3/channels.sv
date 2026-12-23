@@ -49,6 +49,7 @@ module channels
     input wire reset,
     input wire clk_dac,
     input var opl3_reg_wr_t opl3_reg_wr,
+    input var opl3_reg_wr_t reg_wr_early,
     input wire sample_clk_en,
     output logic sample_valid,
     output logic signed [DAC_OUTPUT_WIDTH-1:0] sample_l,
@@ -91,26 +92,19 @@ module channels
             // these should be reset as next game after reset may be OPL2 and not clear bank 1
             connection_sel <= 0;
             is_new <= 0;
+            ryt <= 0;       // P2i Lab (oplrst): or channels 7 to 9 stay drums for a program that never writes BDh
         end
     end
 
-    mem_multi_bank #(
-        .DATA_WIDTH(REG_FILE_DATA_WIDTH),
-        .DEPTH('h9),
-        .OUTPUT_DELAY(0),
-        .DEFAULT_VALUE(0),
-        .NUM_BANKS(NUM_BANKS)
-    ) ch_abcd_cnt_mem (
-        .clk,
-        .wea(opl3_reg_wr.valid && opl3_reg_wr.address >= 'hC0 && opl3_reg_wr.address <= 'hC8),
-        .reb('1),
-        .banka(opl3_reg_wr.bank_num),
-        .addra(opl3_reg_wr.address[$clog2('h9)-1:0]),
-        .bankb(self.bank_num),
-        .addrb(signals.ch_abcd_cnt_mem_channel_num),
-        .dia(opl3_reg_wr.data),
-        .dob({chd, chc, chb, cha, fb_dummy, cnt})
-    );
+    // P2i Lab (oplmem, space only, 2026-12-23): register C0h in a memory block, read with the address of the next state; a write enters it one
+    // clock earlier (reg_wr_early), so that it is seen from the same clock on.
+    (* ramstyle = "M10K" *) logic [7:0] abcd_ram [31:0] = '{default: 0};
+    logic [7:0] abcd_q = 0;
+    always_ff @(posedge clk) begin
+        if (reg_wr_early.valid && reg_wr_early.address[7:4] == 4'hC) abcd_ram[{reg_wr_early.bank_num, reg_wr_early.address[3:0]}] <= reg_wr_early.data;
+        abcd_q <= abcd_ram[{self.bank_num, state == LOAD_4_OP_THIRD_0 ? self.channel_num + 4'd3 : self.channel_num}];
+    end
+    always_comb {chd, chc, chb, cha, fb_dummy, cnt} = abcd_q;
 
     control_operators control_operators (
         .*
@@ -169,6 +163,22 @@ module channels
         logic add_d;
     } signals;
 
+    // P2i Lab (oplmem, space only, 2026-12-23): one sum of up to three operators, doubled for the rhythm's channels, and one adder a side, for the
+    // five sums and the two choices of adders that stood here.
+    logic use_first, use_second, use_third, twice, acc_en;
+    wire rhythm = ryt && self.bank_num == 0 && self.channel_num >= 6;
+    wire signed [CHANNEL_OUT_WIDTH-1:0] sum12 = (use_first ? CHANNEL_OUT_WIDTH'(operator_mem_out) : 0) + (use_second ? CHANNEL_OUT_WIDTH'(self.operator_out_second) : 0);
+    wire signed [CHANNEL_OUT_WIDTH-1:0] sum123 = sum12 + (use_third ? CHANNEL_OUT_WIDTH'(self.operator_out_third) : 0);
+    wire signed [CHANNEL_OUT_WIDTH-1:0] ch_out = twice ? sum123 <<< 1 : sum123;
+    logic signed [CHANNEL_ACCUMULATOR_WIDTH-1:0] acc_l = 0, acc_r = 0;
+    wire signed [CHANNEL_ACCUMULATOR_WIDTH-1:0] ch_x = ch_out;
+    always_ff @(posedge clk)
+        if (sample_clk_en || signals.latch_channels) begin acc_l <= 0; acc_r <= 0; end
+        else if (acc_en) begin
+            if (signals.add_a | signals.add_c) acc_l <= acc_l + ((signals.add_a & signals.add_c) ? ch_x <<< 1 : ch_x);
+            if (signals.add_b | signals.add_d) acc_r <= acc_r + ((signals.add_b & signals.add_d) ? ch_x <<< 1 : ch_x);
+        end
+
     always_ff @(posedge clk)
         if (sample_clk_en) begin
             state <= IDLE;
@@ -183,6 +193,7 @@ module channels
         next_state = state;
         next_self = self;
         signals = 0;
+        use_first = 0; use_second = 0; use_third = 0; twice = 0; acc_en = 0;
 
         unique case (state)
         IDLE:
@@ -202,13 +213,10 @@ module channels
         end
         LOAD_2_OP_FIRST_AND_ACCUMULATE: begin
             signals.ch_abcd_cnt_mem_channel_num = self.channel_num;
-            signals.channel_out = cnt ? operator_mem_out + self.operator_out_second : self.operator_out_second;
-            if (ryt && self.bank_num == 0)
-                unique case (self.channel_num)
-                6:    signals.channel_out = self.operator_out_second*2; // bass drum
-                7, 8: signals.channel_out = (operator_mem_out + self.operator_out_second)*2; // hi-hat and snare drum, tom-tom and top cymbal
-                default:;
-                endcase
+            use_first = rhythm ? self.channel_num != 6 : cnt;
+            use_second = 1;
+            twice = rhythm;
+            acc_en = 1;
 
             if (self.channel_num < 3) begin
                 if (self.bank_num == 0) begin
@@ -245,17 +253,6 @@ module channels
                 signals.add_d = (self.bank_num == 0 && !is_new) || chd;
             end
 
-            unique case ({signals.add_a, signals.add_c})
-            'b01, 'b10: next_self.channel_l_acc_pre_clamp = self.channel_l_acc_pre_clamp + signals.channel_out;
-            'b11:       next_self.channel_l_acc_pre_clamp = self.channel_l_acc_pre_clamp + signals.channel_out*2;
-            default:;
-            endcase
-
-            unique case ({signals.add_b, signals.add_d})
-            'b01, 'b10: next_self.channel_r_acc_pre_clamp = self.channel_r_acc_pre_clamp + signals.channel_out;
-            'b11:       next_self.channel_r_acc_pre_clamp = self.channel_r_acc_pre_clamp + signals.channel_out*2;
-            default:;
-            endcase
 
             if (self.channel_num == NUM_CHANNELS_PER_BANK - 1) begin
                 if (self.bank_num == 1) begin
@@ -304,12 +301,10 @@ module channels
         end
         LOAD_4_OP_FIRST_AND_ACCUMULATE: begin
             signals.ch_abcd_cnt_mem_channel_num = self.channel_num;
-            unique case ({cnt, self.cnt_second})
-            'b00: signals.channel_out = self.operator_out_third;
-            'b01: signals.channel_out = operator_mem_out + self.operator_out_third;
-            'b10: signals.channel_out = operator_mem_out + self.operator_out_third;
-            'b11: signals.channel_out = operator_mem_out + self.operator_out_second + self.operator_out_third;
-            endcase
+            use_third = 1;
+            use_first = cnt | self.cnt_second;
+            use_second = cnt & self.cnt_second;
+            acc_en = 1;
 
             if (self.bank_num == 0) begin
                 signals.add_a = cha && connection_sel[self.channel_num];
@@ -328,17 +323,6 @@ module channels
             * The 4 16-bit output channels are normally combined into right and left in the analog domain
             * after the YAC512 DAC outputs. Here we'll just add digitally.
             */
-            unique case ({signals.add_a, signals.add_c})
-            'b01, 'b10: next_self.channel_l_acc_pre_clamp = self.channel_l_acc_pre_clamp + signals.channel_out;
-            'b11:       next_self.channel_l_acc_pre_clamp = self.channel_l_acc_pre_clamp + signals.channel_out*2;
-            default:;
-            endcase
-
-            unique case ({signals.add_b, signals.add_d})
-            'b01, 'b10: next_self.channel_r_acc_pre_clamp = self.channel_r_acc_pre_clamp + signals.channel_out;
-            'b11:       next_self.channel_r_acc_pre_clamp = self.channel_r_acc_pre_clamp + signals.channel_out*2;
-            default:;
-            endcase
 
             if (self.channel_num == 2) begin
                 if (self.bank_num == NUM_BANKS - 1)
@@ -370,19 +354,19 @@ module channels
      */
     always_ff @(posedge clk)
         if (signals.latch_channels) begin
-            if (self.channel_l_acc_pre_clamp > 2**(SAMPLE_WIDTH - 1) - 1)
+            if (acc_l > 2**(SAMPLE_WIDTH - 1) - 1)
                 channel_l <= 2**(SAMPLE_WIDTH - 1) - 1;
-            else if (self.channel_l_acc_pre_clamp < -2**(SAMPLE_WIDTH - 1))
+            else if (acc_l < -2**(SAMPLE_WIDTH - 1))
                 channel_l <= -2**(SAMPLE_WIDTH - 1);
             else
-                channel_l <= self.channel_l_acc_pre_clamp;
+                channel_l <= acc_l;
 
-            if (self.channel_r_acc_pre_clamp > 2**(SAMPLE_WIDTH - 1) - 1)
+            if (acc_r > 2**(SAMPLE_WIDTH - 1) - 1)
                 channel_r <= 2**(SAMPLE_WIDTH - 1) - 1;
-            else if (self.channel_r_acc_pre_clamp < -2**(SAMPLE_WIDTH - 1))
+            else if (acc_r < -2**(SAMPLE_WIDTH - 1))
                 channel_r <= -2**(SAMPLE_WIDTH - 1);
             else
-                channel_r <= self.channel_r_acc_pre_clamp;
+                channel_r <= acc_r;
         end
 
     dac_prep dac_prep (

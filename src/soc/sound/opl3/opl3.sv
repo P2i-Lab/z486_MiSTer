@@ -63,6 +63,7 @@ module opl3
     logic reset;
     logic sample_clk_en;
     opl3_reg_wr_t opl3_reg_wr;
+    opl3_reg_wr_t reg_wr_early;           // P2i Lab (oplmem): the same write one clock earlier (host_if.sv)
     logic [REG_FILE_DATA_WIDTH-1:0] status;
     logic force_timer_overflow;
 

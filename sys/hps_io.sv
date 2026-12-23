@@ -733,7 +733,9 @@ module ps2_device #(parameter PS2_FIFO_BITS=5)
 );
 
 
-(* ramstyle = "logic" *) reg [7:0] fifo[1<<PS2_FIFO_BITS];
+// P2i Lab (ps2ram, space only, 2026-12-23): in MLABs, was "logic" (256 registers and a 32:1 choice a device). Read without a clock, as before, and
+// only while wptr != rptr: a byte at the earliest in the clock behind its write.
+(* ramstyle = "MLAB, no_rw_check" *) reg [7:0] fifo[1<<PS2_FIFO_BITS];
 
 reg [PS2_FIFO_BITS-1:0] wptr;
 reg [PS2_FIFO_BITS-1:0] rptr;

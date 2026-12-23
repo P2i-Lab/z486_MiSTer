@@ -522,7 +522,7 @@ end
 
 hps_io #(
 	.CONF_STR(CONF_STR),
-	.CONF_STR_BRAM(0),
+	.CONF_STR_BRAM(1),		// P2i Lab (cfgrom, space only, 2026-12-23): the menu's text in a memory block, not in logic (keep it below 2,048 bytes)
 	.PS2DIV(2000),
 	.PS2WE(1),
 	.WIDE(1)

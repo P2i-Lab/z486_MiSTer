@@ -55,6 +55,8 @@ module envelope_generator
     input wire sample_clk_en,
     input wire [BANK_NUM_WIDTH-1:0] bank_num,
     input wire [OP_NUM_WIDTH-1:0] op_num,
+    input wire next_bank_num,
+    input wire [OP_NUM_WIDTH-1:0] next_op_num,
     input wire [REG_ENV_WIDTH-1:0] ar, // attack rate
     input wire [REG_ENV_WIDTH-1:0] dr, // decay rate
     input wire [REG_ENV_WIDTH-1:0] sl, // sustain level
@@ -184,23 +186,22 @@ module envelope_generator
         .*
     );
 
-    mem_multi_bank #(
-        .DATA_WIDTH($bits(state_t)),
-        .DEPTH(NUM_OPERATORS_PER_BANK),
-        .OUTPUT_DELAY(0),
-        .DEFAULT_VALUE(RELEASE),
-        .NUM_BANKS(NUM_BANKS)
-    ) state_mem (
-        .clk,
-        .wea(sample_clk_en_p[3]),
-        .reb(sample_clk_en),
-        .banka(bank_num_p[3]),
-        .addra(op_num_p[3]),
-        .bankb(bank_num),
-        .addrb(op_num),
-        .dia({state_p3}),
-        .dob({state_p0})
-    );
+    // P2i Lab (oplmem, space only, 2026-12-23): state and level in one memory of 64 words, read at the edge that starts the slot. Its output starts
+    // at 0 when the chip is configured (Quartus takes no memory block for another value): nobody looks at it before the first read.
+    (* ramstyle = "M10K" *) logic [12:0] st_ram [63:0] = '{default: {4'b1000, 9'd511}};
+    logic [12:0] st_q = 0;
+    // P2i Lab (oplrst, 2026-12-23): a reset of the PC ends every note at once, as in gtaylormb/opl3_fpga 8e16801a: a held note whose release rate
+    // is 0 went on sounding (the registers keep their values). The walk over the 64 words goes on as long as the reset lasts.
+    logic [5:0] rst_walk = 0;
+    wire [5:0]  st_wa = reset ? rst_walk : {bank_num_p[3], op_num_p[3]};
+    wire [12:0] st_wd = reset ? {RELEASE, 9'(SILENCE)} : {state_p3, env_int_new_p3};
+    always_ff @(posedge clk) begin
+        rst_walk <= rst_walk + 1'd1;
+        if (reset || sample_clk_en_p[3]) st_ram[st_wa] <= st_wd;
+        st_q <= st_ram[{next_bank_num, next_op_num}];
+    end
+    assign state_p0 = state_t'(st_q[12:9]);
+    assign env_int_p0 = st_q[8:0];
 
     always_comb begin
         eg_reset_p0 = 0;
@@ -225,23 +226,6 @@ module envelope_generator
         .*
     );
 
-    mem_multi_bank #(
-        .DATA_WIDTH(ENV_WIDTH),
-        .DEPTH(NUM_OPERATORS_PER_BANK),
-        .OUTPUT_DELAY(0),
-        .DEFAULT_VALUE(SILENCE),
-        .NUM_BANKS(NUM_BANKS)
-    ) env_int_mem (
-        .clk,
-        .wea(sample_clk_en_p[3]),
-        .reb(sample_clk_en),
-        .banka(bank_num_p[3]),
-        .addra(op_num_p[3]),
-        .bankb(bank_num),
-        .addrb(op_num),
-        .dia(env_int_new_p3),
-        .dob(env_int_p0)
-    );
 
     /*
      * Calculate am_val
