@@ -118,9 +118,19 @@ assign ready0 = ready_pulse[0];
 assign ready1 = ready_pulse[1];
 assign ready2 = ready_pulse[2];
 
-// Next dword of a burst: a wrapping line read stays within its 16 bytes.
-function [26:0] next_dword(input [26:0] a, input w);
-    next_dword = w ? {a[26:4], a[3:2] + 2'd1, 2'b00} : a + 27'd4;
+// Next dword of a burst: a wrapping line read stays within its 16 bytes; for the Fast core in a 486's order, first XOR n (sdram.v, xord).
+`ifdef P2I_CORE_FAST
+reg xord = 1'b1;
+`else
+reg xord = 1'b0;
+`endif
+initial if ($test$plusargs("p2i_xord_off")) xord = 1'b0;
+reg xord_f0;                   // bit 0 of the number of the line's first dword
+function [1:0] next_in_line(input [1:0] d, input f0);
+    next_in_line = xord ? {d[1] ^ d[0] ^ f0, ~d[0]} : d + 2'd1;
+endfunction
+function [26:0] next_dword(input [26:0] a, input w, input f0);
+    next_dword = w ? {a[26:4], next_in_line(a[3:2], f0), 2'b00} : a + 27'd4;
 endfunction
 
 // Fast-mode burst state: one active burst at a time
@@ -149,7 +159,8 @@ begin
     ready_pulse[p] <= 1;
     if (bcnt > 1) begin
         fast_burst_active <= 1;
-        fast_burst_addr <= next_dword(a, w);
+        fast_burst_addr <= next_dword(a, w, a[2]);
+        xord_f0 <= a[2];
         fast_burst_wrap <= w;
         fast_burst_rem <= bcnt - 1;
         fast_burst_port <= p;
@@ -197,7 +208,7 @@ always @(posedge clk) begin
                 resp_valid2 <= 1;
                 burst_done2 <= (fast_burst_rem <= 1);
             end
-            fast_burst_addr <= next_dword(fast_burst_addr, fast_burst_wrap);
+            fast_burst_addr <= next_dword(fast_burst_addr, fast_burst_wrap, xord_f0);
             fast_burst_rem <= fast_burst_rem - 1;
             if (fast_burst_rem <= 1)
                 fast_burst_active <= 0;
@@ -228,6 +239,7 @@ always @(posedge clk) begin
             be <= be0;
             burst_cnt <= burst_cnt0;
             wrap <= burst_wrap0 && (burst_cnt0 == 4'd4);
+            xord_f0 <= addr0[2];
             port <= 0;
             busy_buf <= 1;
             ready_pulse[0] <= 1;
@@ -239,6 +251,7 @@ always @(posedge clk) begin
             be <= be1;
             burst_cnt <= burst_cnt1;
             wrap <= burst_wrap1 && (burst_cnt1 == 4'd4);
+            xord_f0 <= addr1[2];
             port <= 1;
             busy_buf <= 1;
             ready_pulse[1] <= 1;
@@ -294,7 +307,7 @@ always @(posedge clk) begin
                 if (hi && burst_cnt <= 1) burst_done2 <= 1;
             end
         end
-        addr <= (hi && wrap) ? {addr[26:4], addr[3:2] + 2'd1, 1'b0} : addr + 1;
+        addr <= (hi && wrap) ? {addr[26:4], next_in_line(addr[3:2], xord_f0), 1'b0} : addr + 1;
         if (hi) begin
             if (burst_cnt <= 1 || wr) begin  // all done
                 state <= IDLE;

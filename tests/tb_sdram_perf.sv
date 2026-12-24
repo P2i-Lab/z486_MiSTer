@@ -137,7 +137,11 @@ task automatic record_accept(input int p);
         for (int i = 0; i < n; i++) begin
             logic [26:0] ai;
             if (cur_wrap[p] && cur_bc[p] == 4)
+`ifdef P2I_CORE_FAST
+                ai = {cur_addr[p][26:4], $test$plusargs("p2i_xord_off") ? 2'(cur_addr[p][3:2] + i) : cur_addr[p][3:2] ^ 2'(i), 2'b00};    // (xord)
+`else
                 ai = {cur_addr[p][26:4], 2'(cur_addr[p][3:2] + i), 2'b00};
+`endif
             else
                 ai = {cur_addr[p][26:2] + 25'(i), 2'b00};
             if (p == 0) exp_q0.push_back(ref_dword(ai)); else exp_q1.push_back(ref_dword(ai));

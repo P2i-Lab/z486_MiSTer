@@ -250,9 +250,10 @@ module system (
 
 parameter SYS_FREQ = 50_000_000;
 parameter DCACHE_SET_BITS = 8;   // dcache size: 8 = 16KB, 7 = 8KB
-// 1: the memory returns a cache-line read (ext_mem0_line_read) in wrapping
-// order from the requested dword, so D-cache fills ask for the missing dword
-// first (critical word first).
+// 1: the memory returns a cache-line read (ext_mem0_line_read) from the
+// requested dword on, so D-cache fills ask for the missing dword first (critical
+// word first). The order (P2i Lab, xord): the Fast core MUST get dword n of the
+// answer from place (first XOR n) of the line, the 486 core from (first + n) mod 4.
 parameter DCACHE_LINE_WRAP = 1'b0;
 parameter ICACHE_SET_BITS = 8;   // icache size: 8 = 16KB, 7 = 8KB
 parameter ENABLE_X87 = 1'b0;
@@ -592,18 +593,32 @@ z486 #(
     .triple_fault_reset(cpu_triple_fault_reset)
 );
 
-// CPU data in mux: INTA > IO > Memory
-assign cpu_din_z = cpu_inta ? inta_din :
-                   cpu_io_sig ? io_bus_dout :
+// P2i Lab (ansor, timing only, 2026-12-24): THE ANSWER NEEDS NO SELECT IN FRONT OF IT. cpu_inta and cpu_io_sig (what stands on the CPU's bus) chose
+// whose answer goes to the CPU, so they stood in front of every answer of the memory, on its way to the register that the missing load waits for. The
+// answers of the interrupt bridge and of the I/O adapter are registered pulses of one clock that come only while their own access stands on the bus
+// (cpu_io_was: an old one that comes behind a reset of the CPU alone is dropped, as before), and no read of the memory is on its way then (bus_unit.sv,
+// drsp; an answer of the memory was lost before if it came in that time). The acceptance (cpu_ready) keeps its selects. Check "P2I ANSOR MISMATCH" (simulation).
+reg  cpu_io_was = 1'b0;                 // an I/O access stood on the bus one clock ago
+always @(posedge clk_sys) cpu_io_was <= cpu_io_sig;
+wire io_ans = io_bus_ready && cpu_io_was;
+// CPU data in: looked at with the answer only
+assign cpu_din_z = inta_ready ? inta_din :
+                   io_ans ? io_bus_dout :
                    (boot_done ? avm_readdata : mm_dout);
 // ready: acceptance handshake
 assign cpu_ready = cpu_inta ? inta_ready :
                    cpu_io_sig ? io_bus_ready :
                    mem_bus_ready;
 // resp_valid: read data available
-assign cpu_resp_valid = cpu_inta ? inta_ready :
-                        cpu_io_sig ? io_bus_ready :
-                        mem_bus_resp_valid;
+assign cpu_resp_valid = inta_ready || io_ans || mem_bus_resp_valid;
+// synthesis translate_off
+wire        p2i_ans_v = cpu_inta ? inta_ready : cpu_io_sig ? io_bus_ready : mem_bus_resp_valid;                 // before (ansor)
+wire [31:0] p2i_ans_d = cpu_inta ? inta_din : cpu_io_sig ? io_bus_dout : (boot_done ? avm_readdata : mm_dout);
+always @(posedge clk_sys)
+    if (cpu_reset_n && ((cpu_resp_valid !== p2i_ans_v) || (cpu_resp_valid && (cpu_din_z !== p2i_ans_d))))
+        $fatal(1, "P2I ANSOR MISMATCH: answer %b %08x, before %b %08x (interrupt cycle %b, its answer %b; I/O %b, its answer %b; memory %b)", cpu_resp_valid,
+               cpu_din_z, p2i_ans_v, p2i_ans_d, cpu_inta, inta_ready, cpu_io_sig, io_bus_ready, mem_bus_resp_valid);
+// synthesis translate_on
 assign cpu_line_din = mm_line_dout;
 assign cpu_line_resp_valid = boot_done && !cpu_inta && !cpu_io_sig &&
                              mm_line_resp_valid;

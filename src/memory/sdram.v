@@ -105,7 +105,7 @@ module sdram
     input       [3:0] be0,          // byte enable
     output            resp_valid0,  // pulses when a 32-bit read word is ready
     input       [3:0] burst_cnt0,   // read burst dwords (max 15)
-    input             burst_wrap0,  // 4-dword line read: wrap from the requested dword
+    input             burst_wrap0,  // 4-dword line read: from the requested dword on, first XOR n in the Fast core, first + n in the 486 core (xord)
     output            burst_done0,  // pulses when read burst completes
     // (bisel) SRC_BANK = 1 only. At most one source at a time:
     input       [3:0] src_v0,       // the sources of valid0 (valid0 = one of them)
@@ -492,11 +492,24 @@ task automatic cmd_write_half(input hi);
     end
 endtask
 
+// P2i Lab (xord, the Fast core only, 2026-12-23): the dwords of a cache line in a 486's order: the n-th one is first XOR n (1 0 3 2), no
+// longer round the line (1 2 3 0). z486's l1_cache.sv counts the same way: the two change together. +p2i_xord_off (simulation, for both).
+`ifdef P2I_CORE_FAST
+localparam XORD = 1'b1;
+`else
+localparam XORD = 1'b0;
+`endif
+reg xord_off_sim = 1'b0;
+// synthesis translate_off
+initial if ($test$plusargs("p2i_xord_off")) xord_off_sim = 1'b1;
+// synthesis translate_on
+wire [1:0] rd_line_dw = (XORD && !xord_off_sim) ? (rd_col_base[1:0] ^ rd_issued[2:1]) : (rd_col_base[1:0] + rd_issued[2:1]);
+
 // the next READ of a burst (rd_issued)
 task automatic cmd_read_next;
     begin
         cmd_read_half(rd_wrap
-                      ? { rd_col_base[8:2], rd_col_base[1:0] + rd_issued[2:1], rd_issued[0] }
+                      ? { rd_col_base[8:2], rd_line_dw, rd_issued[0] }
                       : { (rd_col_base + (rd_issued[4:1])), rd_issued[0] });
         rd_issued <= rd_issued + 5'd1;
     end

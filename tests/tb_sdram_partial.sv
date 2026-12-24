@@ -357,7 +357,7 @@ module tb_sdram_partial;
         check_write_case("bytes 1 to 3",     25'h0011C, 32'h11223344, 32'hBBCCDD99, 4'b1110, 32'hBBCCDD44, 0, 2);
         check_write_case("full dword",       25'h00114, 32'h11223344, 32'hAABBCCDD, 4'b1111, 32'hAABBCCDD, 0, 2);
 
-        // Line reads: critical dword first, wrapping within the 16-byte line.
+        // Line reads: critical dword first, wrapping within the 16-byte line; for the Fast core in a 486's order (sdram.v, xord).
         poke_word(25'h00200, 32'hA0A0A0A0);
         poke_word(25'h00204, 32'hA1A1A1A1);
         poke_word(25'h00208, 32'hA2A2A2A2);
@@ -366,10 +366,24 @@ module tb_sdram_partial;
         poke_word(25'h00214, 32'hB1B1B1B1);
         check_burst_case("wrap from dword 2", 25'h00208, 1'b1,
                          32'hA2A2A2A2, 32'hA3A3A3A3, 32'hA0A0A0A0, 32'hA1A1A1A1);
+`ifdef P2I_CORE_FAST
+        if (!$test$plusargs("p2i_xord_off"))
+            check_burst_case("a 486's order from dword 1", 25'h00204, 1'b1,
+                             32'hA1A1A1A1, 32'hA0A0A0A0, 32'hA3A3A3A3, 32'hA2A2A2A2);
+        else
+`endif
+            check_burst_case("wrap from dword 1", 25'h00204, 1'b1,
+                             32'hA1A1A1A1, 32'hA2A2A2A2, 32'hA3A3A3A3, 32'hA0A0A0A0);
         check_burst_case("wrap from dword 0", 25'h00200, 1'b1,
                          32'hA0A0A0A0, 32'hA1A1A1A1, 32'hA2A2A2A2, 32'hA3A3A3A3);
-        check_burst_case("wrap from dword 3", 25'h0020C, 1'b1,
-                         32'hA3A3A3A3, 32'hA0A0A0A0, 32'hA1A1A1A1, 32'hA2A2A2A2);
+`ifdef P2I_CORE_FAST
+        if (!$test$plusargs("p2i_xord_off"))
+            check_burst_case("a 486's order from dword 3", 25'h0020C, 1'b1,
+                             32'hA3A3A3A3, 32'hA2A2A2A2, 32'hA1A1A1A1, 32'hA0A0A0A0);
+        else
+`endif
+            check_burst_case("wrap from dword 3", 25'h0020C, 1'b1,
+                             32'hA3A3A3A3, 32'hA0A0A0A0, 32'hA1A1A1A1, 32'hA2A2A2A2);
         check_burst_case("linear from dword 2", 25'h00208, 1'b0,
                          32'hA2A2A2A2, 32'hA3A3A3A3, 32'hB0B0B0B0, 32'hB1B1B1B1);
 

@@ -108,27 +108,31 @@ PROFILES: dict[str, Profile] = {
 }
 
 
-def fast_profile(mhz: int, technique: str = "SPEED", seed: str = "6") -> Profile:
+def fast_profile(mhz: int, technique: str = "SPEED", seed: str = "6", effort: str = "") -> Profile:
     """P2i Lab (2026-12-17): production's settings with another PLL, for the Fast core (P2I_CORE_FAST=1 in the qsf), which
     also meets its timing there. Every device takes its rate from CLOCK_RATE_HZ. profiles/fast90/places.qsf (to be appended
     to the qsf by hand) keeps the CPU's block memories where a good compile had them. technique and seed: the synthesis
     technique and the fitter seed of the compile that was delivered (at 95 MHz: BALANCED, seed 1; at 100 MHz: BALANCED, seed 3;
-    both with the same places)."""
+    at 105 MHz: BALANCED, seed 2, placement effort 12; all with the same places). At 105 MHz the fitter was also told to aim at
+    14.2 ns (set_max_delay in the sdc, for quartus_fit alone, from the CPU's clock to itself); the timing report takes the real clock."""
     return replace(
         PROFILES["production"],
         name=f"fast{mhz}",
         description=f"{mhz} MHz clk_sys for the Fast core, 180 degree SDRAM clock, production's settings"
-                    + ("" if (technique, seed) == ("SPEED", "6") else f" but {technique} synthesis, seed {seed}"),
+                    + ("" if (technique, seed) == ("SPEED", "6") else f" but {technique} synthesis, seed {seed}")
+                    + (f", placement effort {effort}" if effort else ""),
         pll_summary=f"{mhz} MHz, SDRAM phase 180 deg",
         clock_rate_hz=mhz * 1_000_000,
         assignments=tuple((k, technique if k == "OPTIMIZATION_TECHNIQUE" else seed if k == "SEED" else v)
-                          for k, v in PROFILES["production"].assignments),
+                          for k, v in PROFILES["production"].assignments)
+                    + ((("PLACEMENT_EFFORT_MULTIPLIER", effort),) if effort else ()),
     )
 
 
 PROFILES["fast90"] = fast_profile(90)
 PROFILES["fast95"] = fast_profile(95, "BALANCED", "1")
 PROFILES["fast100"] = fast_profile(100, "BALANCED", "3")
+PROFILES["fast105"] = fast_profile(105, "BALANCED", "2", "12.0")
 
 CONTROLLED_ASSIGNMENTS = frozenset(
     name for profile in PROFILES.values() for name, _ in profile.assignments
