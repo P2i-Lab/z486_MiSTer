@@ -113,8 +113,9 @@ def fast_profile(mhz: int, technique: str = "SPEED", seed: str = "6", effort: st
     also meets its timing there. Every device takes its rate from CLOCK_RATE_HZ. profiles/fast90/places.qsf (to be appended
     to the qsf by hand) keeps the CPU's block memories where a good compile had them. technique and seed: the synthesis
     technique and the fitter seed of the compile that was delivered (at 95 MHz: BALANCED, seed 1; at 100 MHz: BALANCED, seed 3;
-    at 105 MHz: BALANCED, seed 2, placement effort 12; all with the same places). At 105 MHz the fitter was also told to aim at
-    14.2 ns (set_max_delay in the sdc, for quartus_fit alone, from the CPU's clock to itself); the timing report takes the real clock."""
+    at 105 MHz: BALANCED, seed 2, placement effort 12; at 110 MHz: BALANCED, seed 3, placement effort 12; all with the same
+    places). At 105 and 110 MHz the fitter was also told to aim at 14.2 and 13.5 ns (set_max_delay in the sdc, for quartus_fit
+    alone, from the CPU's clock to itself); the timing report takes the real clock."""
     return replace(
         PROFILES["production"],
         name=f"fast{mhz}",
@@ -133,6 +134,7 @@ PROFILES["fast90"] = fast_profile(90)
 PROFILES["fast95"] = fast_profile(95, "BALANCED", "1")
 PROFILES["fast100"] = fast_profile(100, "BALANCED", "3")
 PROFILES["fast105"] = fast_profile(105, "BALANCED", "2", "12.0")
+PROFILES["fast110"] = fast_profile(110, "BALANCED", "3", "12.0")
 
 CONTROLLED_ASSIGNMENTS = frozenset(
     name for profile in PROFILES.values() for name, _ in profile.assignments
