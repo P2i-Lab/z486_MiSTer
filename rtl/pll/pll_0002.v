@@ -22,23 +22,11 @@ module  pll_0002(
 		.reference_clock_frequency("50.0 MHz"),
 		.operation_mode("direct"),
 		.number_of_clocks(2),
-`ifdef P2I_CLK100
-		.output_clock_frequency0("100.000000 MHz"),
-`else
 		.output_clock_frequency0("85.000000 MHz"),
-`endif
 		.phase_shift0("0 ps"),
 		.duty_cycle0(50),
-`ifdef P2I_CLK100
-		.output_clock_frequency1("100.000000 MHz"),
-`else
 		.output_clock_frequency1("85.000000 MHz"),
-`endif
-`ifdef P2I_CLK100
-		.phase_shift1("5000 ps"),
-`else
 		.phase_shift1("5882 ps"),
-`endif
 		.duty_cycle1(50),
 		.output_clock_frequency2("0 MHz"),
 		.phase_shift2("0 ps"),

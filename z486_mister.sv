@@ -102,13 +102,7 @@ module emu
 	input         OSD_STATUS
 );
 
-`ifdef P2I_CLK100
-// P2i Lab, 2026-12-17: 100 MHz. Every device takes its rate from this number; the PLL
-// (rtl/pll/pll_0002.v) follows the same macro.
-localparam CLOCK_RATE_HZ = 100_000_000;
-`else
 localparam CLOCK_RATE_HZ = 85_000_000;
-`endif
 `ifdef P2I_CORE_FAST
 // P2i Lab, 2026-12-04: the Fast core's caches are 16 KB each (a 486DX4's cache is 16 KB): fewer
 // misses, for speed. The 486 core keeps 8 KB: its 486 durations do not depend on them (pace486
