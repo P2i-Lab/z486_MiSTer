@@ -10,19 +10,17 @@ One MiSTer, with an SDRAM module. The programs were started by hand and their re
 
 | | 486 core, Turbo on | Fast core |
 | --- | ---: | ---: |
-| Version measured | z486dx2e, December 10 | z486fast28, December 25 |
+| Version measured | z486dx2p, December 25 | z486fast28, December 25 |
 | Processor clock | 85 MHz, at the pace of a 486DX2-66 | 110 MHz |
 | Quake 1.06, timedemo demo3, with sound | 7.0 fps | 24.7 fps |
 | 3DBench 1.0c | not tried | 103.9 fps |
 | TOPBENCH 0.40b, score | 181 (Turbo off: 130) | 600 |
-| SpeedSys 4.78, processor | 24.65 (Turbo off: 12.32) | 72.75 |
-| WinPlay3, 192 kbit/s MP3 | mono, lowest quality | stereo, full quality \* |
-| Windows 3.11, Windows 95 | both start | both start |
-| Internet (PPP on COM1) | 115,200 bit/s | 115,200 bit/s \* |
+| SpeedSys 4.78, processor | 24.64 (Turbo off: 12.32 \*) | 72.75 |
+| WinPlay3, 192 kbit/s MP3 | mono, lowest quality \* | stereo, full quality \* |
+| Windows 3.11, Windows 95 | both start \* | both start |
+| Internet (PPP on COM1) | 115,200 bit/s \* | 115,200 bit/s \* |
 
-\* With z486fast23, our version of December 18, at 100 MHz.
-
-**The 486 core that we publish, z486dx2p, has not run on a real MiSTer yet.** It was checked in simulation only. The figures of the 486 core are those of z486dx2e, an earlier version.
+\* With earlier versions: z486dx2e, of December 10, for the 486 core; z486fast23, of December 18, at 100 MHz, for the Fast core.
 
 The figures of real PCs below were published by other people. We name them each time.
 
@@ -41,7 +39,7 @@ Frames per second, timedemo demo3:
 | **Our Fast core** | **24.7** |
 | Pentium 100, good PCI video card | 26 to 29 |
 
-Our cores run Quake 1.06 with the sound on: 1,090 frames in 154.8 s (486 core) and 44.2 s (Fast core). The version before, z486fast23, took 51.3 s, and 51.4 s after an hour and a half of Quake; we have not tried so long a run with z486fast28. The real PCs come from [thandor.net](https://thandor.net/benchmark/33): Quake 1.08, without the sound, the same demo. Their 486s are on a later PCI board, which explains most of the gap between our 486 core and the real 486DX2-66.
+Our cores run Quake 1.06 with the sound on: 1,090 frames in 155.0 s (486 core) and 44.2 s (Fast core). The version before, z486fast23, took 51.3 s, and 51.4 s after an hour and a half of Quake; we have not tried so long a run with z486fast28. The real PCs come from [thandor.net](https://thandor.net/benchmark/33): Quake 1.08, without the sound, the same demo. Their 486s are on a later PCI board, which explains most of the gap between our 486 core and the real 486DX2-66.
 
 How we got there, always demo3 on the same MiSTer:
 
@@ -79,19 +77,19 @@ Millionths of a second: less is better, except for the score.
 
 | Test | Our 486 core | A real 486DX2-66 | Our Fast core | A real 486DX4-120 | A real Pentium 133 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Memory: fill, copy, search | 86 | 82 | 40 | 55 | 32 |
-| Reads and writes at many addresses | 45 | 53 | 15 | 31 | 4 |
+| Memory: fill, copy, search | 87 | 82 | 40 | 55 | 32 |
+| Reads and writes at many addresses | 46 | 53 | 15 | 31 | 4 |
 | Instructions of all kinds | 37 | 45 | 13 | 25 | 11 |
-| Text on the screen | 141 | 139 | 15 | 61 | 77 |
+| Text on the screen | 140 | 139 | 15 | 61 | 77 |
 | Code like that of a 3D game | 31 | 33 | 10 | 20 | 6 |
-| Total | 340 | 352 | 93 | 192 | 130 |
+| Total | 341 | 352 | 93 | 192 | 130 |
 | **Score** | **181** | 185 | **600** | 332 | 357 |
 
 The real PCs come from the list that is part of [TOPBENCH](https://github.com/MobyGamer/TOPBENCH). Nine of its eleven 486DX2-66s score between 170 and 218. With Turbo off, our 486 core scores 130, like a real 486DX-33. The score of the Fast core is above the Pentium 133's only because that PC is slow at writing to its screen: in the four other tests, the Pentium wins.
 
 ## SpeedSys 4.78
 
-Processor: 72.75 for the Fast core, 24.65 for the 486 core (12.32 with Turbo off). On the scale that SpeedSys draws, a 486DX2-50 stands at about 20, a 5x86-133 at about 44 and a Pentium 133 at about 102. Writes to the VESA video memory on the Fast core: 73,406 KB/s.
+Processor: 72.75 for the Fast core, 24.64 for the 486 core (12.32 with Turbo off, in z486dx2e). On the scale that SpeedSys draws, a 486DX2-50 stands at about 20, a 5x86-133 at about 44 and a Pentium 133 at about 102. Writes to the VESA video memory on the Fast core: 73,406 KB/s.
 
 ## MP3s with WinPlay3
 
@@ -112,7 +110,7 @@ The two versions that we publish are made from the same sources of the processor
 | --- | --- | --- |
 | Test programs (z486's and ours) | 830: 825 end with success | 830: 823 end with success |
 | — of these, programs that must give back the results of a real Intel processor (or, where it differs from a 486, those that Intel's manuals ask for) | 233: they do | 232: they do |
-| The same programs under hard conditions: slow memories, caches turned off and on again, another device on the memory, interrupts at every turn, other speeds | 13 conditions, 691 programs in each: no defect | 4 of these conditions, 691 programs in each: no defect |
+| The same programs under hard conditions: slow memories, caches turned off and on again, another device on the memory, interrupts at every turn, other speeds | 13 conditions, 691 programs in each: no defect | 6 of these conditions, 691 programs in each: no defect |
 | Pairs of 212 instruction forms | 53 programs, no failure, also with two slow memories | 53 programs, no failure |
 | Random x87 programs against a real x86 processor | 600, the same answers | 600, the same answers |
 | Other random programs against a real Intel processor: calculations, segments, faults, pages that vanish | more than 500, with our sources of the day before, December 24: every difference explained | more than 500, the same |
@@ -135,7 +133,7 @@ Quartus Prime Lite 17.0.2, for the MiSTer's Cyclone V:
 | Worst setup slack, HDMI clock | +0.826 ns | +0.639 ns |
 | Worst hold slack | +0.239 ns | +0.231 ns |
 
-**The processor's clock is above what Quartus guarantees** in its worst case: the slowest chip, at 100 °C. The official ao486 core is in the same case: compiled by us at its own 90 MHz, its worst slack is -5.850 ns. We keep our cores within the same proportion (-4.79 ns at 110 MHz), we choose among several compiles, and z486fast28 has run Quake, Windows, 3DBench, TOPBENCH and SpeedSys on our MiSTer. But we have tried it on one board only.
+**The processor's clock is above what Quartus guarantees** in its worst case: the slowest chip, at 100 °C. The official ao486 core is in the same case: compiled by us at its own 90 MHz, its worst slack is -5.850 ns. We keep our cores within the same proportion (-4.79 ns at 110 MHz), we choose among several compiles, and both cores have run Quake, TOPBENCH and SpeedSys on our MiSTer. But we have tried them on one board only.
 
 **The SDRAM module is at its limit too.** At 110 MHz it works with a CAS latency of 3. The computed margin is about 1 ns on commands and used up on reads: between -0.3 and +0.3 ns before the clock edge, depending on the chips that one supposes, and -0.5 ns after it. At 100 MHz, z486fast23 had 1.510 and 1.064 ns. Our module follows; another one may not.
 
@@ -143,7 +141,7 @@ Quartus Prime Lite 17.0.2, for the MiSTer's Cyclone V:
 
 ## What we do not know
 
-- How z486dx2p runs on a real MiSTer.
+- How z486dx2p runs Windows, MP3s and the Internet: we have only run DOS programs with it.
 - How z486fast28 runs on other boards and with other SDRAM modules.
 - Whether the network card works on a real MiSTer in our cores.
 - How much power is left for other programs while an MP3 plays.

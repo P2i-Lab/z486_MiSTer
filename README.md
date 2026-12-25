@@ -20,11 +20,11 @@ Both cores are test versions, not official releases. They start from nand2mario'
 | Quake 1.06, demo3, with sound | 7.0 fps (a real 486DX2-66: 7.8) | 24.7 fps (a Pentium 90: 24.3) |
 | 3DBench 1.0c | not tried | 103.9 fps (a Pentium 133: 101, the middle of the list) |
 | TOPBENCH 0.40b | 181 (a real 486DX2-66: 185) | 600 (a 486DX4-120: 332) |
-| SpeedSys 4.78 | 24.65 | 72.75 |
+| SpeedSys 4.78 | 24.64 | 72.75 |
 | MP3s with WinPlay3 | mono | stereo, full quality |
 | Network card (NE2000) | yes, tried in simulation only so far | yes, tried in simulation only so far |
 
-The Fast core was measured on our MiSTer (the MP3s with z486fast23, our version of December 18). So was the 486 core, but in an earlier version (z486dx2e, December 10): z486dx2p has only run in simulation so far. Every figure, with its source and its history, is in [RESULTS.md](RESULTS.md).
+Both cores were measured on our MiSTer on December 25. Only the MP3s were tried with earlier versions: z486dx2e, of December 10, and z486fast23, of December 18. Every figure, with its source and its history, is in [RESULTS.md](RESULTS.md).
 
 ## What we changed
 
@@ -67,7 +67,7 @@ With Quartus Prime Lite 17.0.2, as for every MiSTer core. `z486dx2p-20261225` gi
 
 ## How it is made
 
-P2i Lab is one retro fan working with Claude, an AI by Anthropic. Claude writes most of the code and of the analysis. No change goes in without a test: programs that run on the simulated processor, many of them also on a real Intel processor (every difference has to be explained), then a whole PC in simulation. The last test is a real MiSTer: z486fast28 has passed it. z486dx2p and the network card have not had it yet.
+P2i Lab is one retro fan working with Claude, an AI by Anthropic. Claude writes most of the code and of the analysis. No change goes in without a test: programs that run on the simulated processor, many of them also on a real Intel processor (every difference has to be explained), then a whole PC in simulation. The last test is a real MiSTer: both cores have passed it. The network card has not had it yet.
 
 ## Thanks
 
