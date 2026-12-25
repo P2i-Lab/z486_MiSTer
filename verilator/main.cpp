@@ -1,4 +1,5 @@
 #include <cstdlib>
+#include <csignal>
 #include "Vz486_mister_sim.h"
 #include "Vz486_mister_sim__Syms.h"
 #include "Vz486_mister_sim_z486_mister_sim.h"
@@ -1341,6 +1342,10 @@ static void usage() {
 	        "--attach-floppy (with --restore: new floppy drives, seen when the PC restarts).\n";
 	cout << "Usage: Vz486_mister_sim [--trace] [--trace-start sim_time] [--trace-file path] [--headless] [--cosim] [--end sim_time] [--disk path] [--cdrom iso] [--floppy path] [--boot0 path] [--boot1 path] [--ram-mb 16|32|64|128] [--cpu-speed full|56|30|15|6|5|4|3] [--cpu-speed-at sim_time:full|56|30|15|6|5|4|3] [--opl2|--opl3] [--variable-vsync] [--vga-border|--no-vga-border] [--fb-bgr|--fb-rgb] [--fb-1555|--fb-565] [--enter-at sim_time] [--key-at sim_time:key] [--key-down-at sim_time:key] [--key-up-at sim_time:key] [--key-on-text substring:key] [--mouse-at sim_time:dx:dy[:buttons]] [--control-port N] [--control-bind IPv4] [--ctrl-alt-del-at sim_time] [--screen-at sim_time] [--vga-plane-at sim_time:path] [--log-eip CS:EIP] [--screenshot-dir path] [--screenshot-interval sim_time] [--stop-on-text substring] [--no-ide] [--zsst-debug] [--zsst-write-trace path] [--record] [--record-file path] [--load-ram path] [--checkpoint-dir path] [--checkpoint-interval-sec N] [--checkpoint-keep N] [--restore path] [--snapshot-dir path] [--snapshot-interval-sec N] [--snapshot-keep N] [--restore-snapshot path] [--rtc \"YYYY-MM-DD HH:MM:SS\" (CMOS clock start; default host local time)] [--no-audio-clock (faster; no OPL/SB audio)] [--ddr-busy P[,L]] [--ddr-busy-rand N[,SEED]]  (all times are sim_time = 2*cycle; mouse buttons are bits L/R/M)\n";
 }
+
+// A SIGTERM ends the run like its last cycle does: the files are closed and the text's final blocks run.
+static volatile std::sig_atomic_t stop_asked = 0;
+static void on_sigterm(int) { stop_asked = 1; }
 
 int main(int argc, char** argv) {
 	Verilated::commandArgs(argc, argv);
@@ -2739,7 +2744,8 @@ int main(int argc, char** argv) {
 	       cpu_speed_events[next_cpu_speed_event].first < loop_start_cycle)
 		next_cpu_speed_event++;
 
-	for (uint64_t cycle = loop_start_cycle; cycle < max_cycles && running && (force_stop_cycle == 0 || cycle < force_stop_cycle); ++cycle) {
+	std::signal(SIGTERM, on_sigterm);
+	for (uint64_t cycle = loop_start_cycle; cycle < max_cycles && running && !stop_asked && (force_stop_cycle == 0 || cycle < force_stop_cycle); ++cycle) {
 		current_cycle = cycle;
 		if (!snapshot_dir.empty() && std::chrono::steady_clock::now() >= next_snapshot_at &&
 		    cosim_host_snapshot_ready()) {
@@ -3018,6 +3024,8 @@ int main(int argc, char** argv) {
 	}
 
 	control_server.stop();
+	tb.final();
+	cout << std::flush;
 	if (trace) {
 		trace->close();
 		delete trace;
