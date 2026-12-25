@@ -3,21 +3,28 @@
 This is P2i Lab's fork of [nand2mario's z486_MiSTer](https://github.com/nand2mario/z486_MiSTer), a 486 PC for the MiSTer. The branch `p2i` holds the sources of two cores:
 
 - **the 486 core, z486dx2**, behaves like a real 486DX2 at 66 MHz, slowness included. It is made for programs and games that are sensitive to the speed of the processor.
-- **the Fast core, z486fast**, goes as fast as it can, at 100 MHz. Quake is perfectly playable on it.
+- **the Fast core, z486fast**, goes as fast as it can, at 110 MHz. Quake is perfectly playable on it.
 
-They are test versions, not official releases. They start from nand2mario's release `20261025`. Since then, nand2mario has rewritten the processor (releases `20261207` and `20261211`): none of that is in here, and none of our work is in there. If you find a fault in our cores, please tell us (P2i Lab, on the MiSTer FPGA Discord), not nand2mario.
+**New since December 18, 2026:**
+
+- a network card in both cores: James Gill's NE2000, which makes the PC a machine of its own on your network. It is off until you turn it on in the menu, and we have only tried it in simulation so far. [What it needs](CHANGES.md#a-network-card);
+- the Fast core at 110 MHz instead of 100: Quake at 24.7 frames per second instead of 21.2;
+- more than a hundred faults corrected, nearly all of them rare.
+
+Both cores are test versions, not official releases. They start from nand2mario's release `20261025`. Since then, nand2mario has rewritten the processor (releases `20261207`, `20261211` and `20261222`): the new processor is not in here, and none of our work is in there. That core is worth a try too. If you find a fault in our cores, please tell us (P2i Lab, on the MiSTer FPGA Discord), not nand2mario.
 
 | | 486 core | Fast core |
 | --- | ---: | ---: |
-| Version | z486dx2k, December 18, 2026 | z486fast23, December 18, 2026 |
-| Exact sources | [`z486dx2k-20261218`](https://github.com/P2i-Lab/z486_MiSTer/tree/z486dx2k-20261218) | [`z486fast23-20261218`](https://github.com/P2i-Lab/z486_MiSTer/tree/z486fast23-20261218) |
-| Quake 1.06, demo3, with sound | 7.0 fps (a real 486DX2-66: 7.8) | 21.2 fps (a Pentium 75: 20.0) |
-| 3DBench 1.0c | not tried | 96.6 fps (a Pentium 100: 91, the middle of the list) |
-| TOPBENCH 0.40b | 181 (a real 486DX2-66: 185) | 546 (a 486DX4-120: 332) |
-| SpeedSys 4.78 | 24.65 | 65.78 |
+| Version | z486dx2p, December 25, 2026 | z486fast28, December 25, 2026 |
+| Exact sources | [`z486dx2p-20261225`](https://github.com/P2i-Lab/z486_MiSTer/tree/z486dx2p-20261225) | [`z486fast28-20261225`](https://github.com/P2i-Lab/z486_MiSTer/tree/z486fast28-20261225) |
+| Quake 1.06, demo3, with sound | 7.0 fps (a real 486DX2-66: 7.8) | 24.7 fps (a Pentium 90: 24.3) |
+| 3DBench 1.0c | not tried | 103.9 fps (a Pentium 133: 101, the middle of the list) |
+| TOPBENCH 0.40b | 181 (a real 486DX2-66: 185) | 600 (a 486DX4-120: 332) |
+| SpeedSys 4.78 | 24.65 | 72.75 |
 | MP3s with WinPlay3 | mono | stereo, full quality |
+| Network card (NE2000) | yes, tried in simulation only so far | yes, tried in simulation only so far |
 
-The Fast core was measured on our MiSTer. So was the 486 core, but in an earlier version (z486dx2e, December 10): z486dx2k has only run in simulation so far. Every figure, with its source and its history, is in [RESULTS.md](RESULTS.md).
+The Fast core was measured on our MiSTer (the MP3s with z486fast23, our version of December 18). So was the 486 core, but in an earlier version (z486dx2e, December 10): z486dx2p has only run in simulation so far. Every figure, with its source and its history, is in [RESULTS.md](RESULTS.md).
 
 ## What we changed
 
@@ -27,18 +34,21 @@ The complete lists, with each commit: [the PC](CHANGES.md) and [the processor](h
 | --- | --- |
 | A complete x87 with 64-bit significands, instead of a partial one with 53 bits | on a MiSTer, and against a real x86 in simulation |
 | 486 core: the instruction times of Intel's manual, the 486's cache and the memory and video of a 1993-94 motherboard | on a MiSTer: TOPBENCH gives 181 (Turbo on) and 130 (off), like real ones |
-| Fast core: 16 KB + 16 KB of cache, branch targets kept decoded, multiplications, shifts, string copies and x87 calculations in fewer clocks, 100 MHz instead of 85 | on a MiSTer: Quake went from 7.4 to 21.2 fps since November 30 |
+| Fast core: 16 KB + 16 KB of cache, branch targets kept decoded, multiplications, shifts, string copies and x87 calculations in fewer clocks, 110 MHz instead of 85 | on a MiSTer: Quake went from 7.4 to 24.7 fps since November 30 |
 | COM1, from the ao486 core: Internet under Windows 3.11 and Windows 95 | on a MiSTer |
+| A network card (NE2000), by James Gill: off until you turn it on in the menu | in simulation only |
 | A new SDRAM controller, which leaves its rows open | on a MiSTer |
-| Faults corrected: page faults in x87 instructions, programs that rewrite themselves, segment limits, descriptor tables, `ARPL` and others | in simulation |
+| Faults corrected: page faults in x87 instructions, programs that rewrite themselves, segment limits, descriptor tables, `ARPL`, and since December 18 more than a hundred others, nearly all of them rare, some of them our own | in simulation, next to a real Intel processor |
+| Corrections to the picture and the sound, by janisc, vanfanel and gtaylormb | in simulation |
 | MiSTerFS, the folder shared with the MiSTer: long names, folders, copies from Windows | on a MiSTer |
 
 The change to MiSTerFS is in the MiSTer's program, not in the cores. The MiSTer project accepted it on December 21, 2026: [short names for DOS](https://github.com/MiSTer-devel/Main_MiSTer/pull/1478), [long names](https://github.com/MiSTer-devel/Main_MiSTer/pull/1479), [hard disk writes gathered into larger ones](https://github.com/MiSTer-devel/Main_MiSTer/pull/1480), and [the Windows 95 driver](https://github.com/MiSTer-devel/ao486_MiSTer/pull/261). Until the next official version of the MiSTer's program, [p2i-lab.com/486](https://p2i-lab.com/486/#misterfs) gives our build and explains how to install it.
 
 ## Known faults
 
-- In both versions, a value read from memory can be lost when the very next instruction breaks one of its segment's limits. We have only seen it in our own test programs. The next version of the Fast core corrects it.
-- The Fast core runs the SDRAM module at 100 MHz, and we have tried it on one MiSTer only. If it freezes or shows faults on yours, the module may not follow.
+- The Fast core runs the SDRAM module at 110 MHz, and we have tried it on one MiSTer only. If it freezes or shows faults on yours, the module may not follow. Copy your disk images before you start it for the first time. The 486 core asks less of the module: 85 MHz.
+- If you used an older version of ours, choose these menu settings again once: 16/24bit mode, 16bit format, Border and FM mode under Audio & Video, CPU Speed (Fast core) and Turbo (486 core) under Hardware. They have moved, so that the settings file agrees with the official z486 and ao486 cores.
+- A few faults remain in the processor. As far as we know, only programs in error or unusual systems meet them: [the list](https://github.com/P2i-Lab/z486/blob/p2i/CHANGES.md#9-known-limits).
 - To make room, both cores go without the HDMI picture filters, the sound of MidiLink's software synthesizers and the low-latency video mode.
 
 ## Download
@@ -48,20 +58,20 @@ The RBF files are not on GitHub. They are on our page: [p2i-lab.com/486](https:/
 ## Build
 
 ```
-git clone --recursive --branch z486fast23-20261218 https://github.com/P2i-Lab/z486_MiSTer.git
+git clone --recursive --branch z486fast28-20261225 https://github.com/P2i-Lab/z486_MiSTer.git
 cd z486_MiSTer
 quartus_sh --flow compile z486_mister
 ```
 
-With Quartus Prime Lite 17.0.2, as for every MiSTer core. `z486dx2k-20261218` gives the 486 core. The branch `p2i` itself follows the Fast core.
+With Quartus Prime Lite 17.0.2, as for every MiSTer core. `z486dx2p-20261225` gives the 486 core. The branch `p2i` itself follows the Fast core.
 
 ## How it is made
 
-P2i Lab is one retro fan working with Claude, an AI by Anthropic. Claude writes most of the code and of the analysis. No change goes in without a test: programs that run on the simulated processor, then the whole PC in simulation (DOS, Windows 3.11), then a real MiSTer.
+P2i Lab is one retro fan working with Claude, an AI by Anthropic. Claude writes most of the code and of the analysis. No change goes in without a test: programs that run on the simulated processor, many of them also on a real Intel processor (every difference has to be explained), then a whole PC in simulation. The last test is a real MiSTer: z486fast28 has passed it. z486dx2p and the network card have not had it yet.
 
 ## Thanks
 
-To nand2mario, whose z486 and z486_MiSTer are the base of everything here; to the MiSTer project; to the ao486 core, from which our serial port comes; to the SingleStepTests project for its instruction tests.
+To nand2mario, whose z486 and z486_MiSTer are the base of everything here; to the MiSTer project; to the ao486 core, from which our serial port comes; to James Gill for [MiSTer NetBridge](https://github.com/jnngill/MiSTer_NetBridge) and its network card; to janisc, vanfanel and gtaylormb for their corrections to the picture and the sound; to the SingleStepTests project for its instruction tests.
 
 ---
 
