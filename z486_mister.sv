@@ -103,9 +103,9 @@ module emu
 );
 
 `ifdef P2I_CLK100
-// P2i Lab, 2026-12-17: 100 MHz. Every device takes its rate from this number; the PLL
-// (rtl/pll/pll_0002.v) follows the same macro.
-localparam CLOCK_RATE_HZ = 100_000_000;
+// P2i Lab: the clock of the Fast core, 110 MHz (the macro keeps the name of 2026-12-17, when it was 100 MHz).
+// Every device takes its rate from this number; the PLL (rtl/pll/pll_0002.v) follows the same macro.
+localparam CLOCK_RATE_HZ = 110_000_000;
 `else
 localparam CLOCK_RATE_HZ = 85_000_000;
 `endif

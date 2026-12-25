@@ -488,3 +488,4 @@ set_location_assignment M10K_X14_Y6_N0 -to "emu:emu|system:core|z486:z486_cpu|x8
 set_location_assignment M10K_X14_Y9_N0 -to "emu:emu|system:core|z486:z486_cpu|x87_unit:x87|x87_control:gen_x87.control|fpu_core:core|altsyncram:regs_rtl_0|altsyncram_v6s1:auto_generated|ram_block1a0"
 set_location_assignment M10K_X14_Y7_N0 -to "emu:emu|system:core|z486:z486_cpu|x87_unit:x87|x87_control:gen_x87.control|fpu_core:core|altsyncram:regs_rtl_0|altsyncram_v6s1:auto_generated|ram_block1a32"
 set_global_assignment -name OPTIMIZATION_TECHNIQUE BALANCED
+set_global_assignment -name PLACEMENT_EFFORT_MULTIPLIER 12.0
