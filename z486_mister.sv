@@ -126,7 +126,8 @@ localparam ENABLE_CMS = 1'b0;     // Save about 1K ALMs; OPL2/3 remains availabl
 `include "build_id.v"
 // P2i Lab, 2026-12-22: the settings that nand2mario's z486 (since 20261211) and ao486 also have are on their status bits:
 // the cores share Z486.CFG, and the 0MHz collection brings ao486 presets. 102:101 are the NE2000 card's, as in the request that offers
-// it to nand2mario's z486 (130). Ours alone are from 104 up: 104 Turbo (486 core), 106:105 CPU Timing (neither core).
+// it to nand2mario's z486 (130). Ours alone are from 104 up: 104 Turbo (486 core), 106:105 CPU Timing (neither core), 109:107 the
+// NE2000's address (shown while the card is on: menu mask bit 2).
 localparam CONF_STR = {
 	"Z486;UART115200:4000000 (Turbo 115200),MIDI;",
 	"S0,IMGIMAVFD,Floppy A:;",
@@ -166,6 +167,7 @@ localparam CONF_STR = {
 	"P2oTU,RAM Size (at reset),64MB,128MB,16MB,32MB;", // Lowercase 'o' maps T/U to status[62:61]. P2i Lab (ramheld): at a reset.
 	"P2-;",
 	"P2O[102:101],NE2000 Network,Off,300h IRQ 3,300h IRQ 9;",
+	"h2P2O[109:107],NE2000 Address,1,2,3,4,5,6,7,8;", // P2i Lab, 2026-12-26: a different one for each MiSTer on a network
 	"P2-;",
 `ifdef P2I_CORE_486
 	// P2i Lab, 2026-12-04: the 486 core (P2I_CORE_486): Intel486 durations always, at the DX2-66 rate or
@@ -321,7 +323,7 @@ wire [12:0] arx;
 wire [12:0] ary;
 wire        mt32_available;
 wire        mt32_newmode;
-wire [15:0] status_menumask = {14'd0, mt32_newmode, mt32_available};
+wire [15:0] status_menumask = {13'd0, status[102:101] != 2'd0, mt32_newmode, mt32_available};
 wire [127:0] status_in = 128'd0;
 wire        status_set = 1'b0;
 wire        info_req;
@@ -829,6 +831,7 @@ system #(
 	.com1_dtr_n          (com1_dtr_n),
 	.com1_turbo          (com1_turbo),
 	.ne2000_mode         (status[102:101]),
+	.ne2000_addr         (status[109:107]),
 	.dbg_sd_avm_address  (),
 	.dbg_sd_avm_writedata(),
 	.dbg_sd_avm_write    (),

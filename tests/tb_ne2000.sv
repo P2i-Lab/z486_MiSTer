@@ -45,8 +45,9 @@ logic        ddr_rd, ddr_we;
 logic [63:0] ddr_din, ddr_dout;
 logic        ddr_busy = 0, ddr_dout_ready = 0;
 
+logic  [2:0] mac_add = 3'd0;
 netbridge_ne2000 dut (
-    .clk(clk), .reset(reset), .enable(1'b1),
+    .clk(clk), .reset(reset), .enable(1'b1), .mac_add(mac_add),
     .io_address(io_address), .io_read(io_read), .io_write(io_write), .io_cs(io_cs),
     .io_writedata(io_writedata), .io_readdata(io_readdata), .irq(irq),
     .ddr_addr(b_addr), .ddr_rd(b_rd), .ddr_we(b_we), .ddr_din(b_din), .ddr_be(b_be),
@@ -351,6 +352,28 @@ initial begin
     check("other master errors", a_errors, 0);
     if (a_bursts < 50) begin $display("FAIL other master only finished %0d bursts", a_bursts); errors++; end
     if (beats < 3) begin $display("FAIL heartbeat moved only %0d times", beats); errors++; end
+
+    // P2i Lab: the menu's eight addresses: only the last byte moves, in the PROM and in the register that a reset loads
+    for (int n = 0; n < 8; n++) begin
+        mac_add = n[2:0]; reset = 1; repeat (5) @(posedge tclk);
+        reset = 0; repeat (20) @(posedge tclk);
+        outb(5'h00, 8'h21); outb(5'h0E, 8'h49);
+        set_rdma(16'h0000, 16'd32, 8'h0A);
+        for (int i = 0; i < 16; i++) begin
+            logic [7:0] lo, hi, want;
+            inb(5'h10, lo); inb(5'h11, hi);
+            case (i) 0: want = 8'h02; 1: want = 8'h4E; 2: want = 8'h45; 3: want = 8'h32; 4: want = 8'h4B;
+                     5: want = 8'd1 + n[7:0]; 14, 15: want = 8'h57; default: want = 8'h00; endcase
+            check($sformatf("address %0d, PROM word %0d", n + 1, i), {hi, lo}, {want, want});
+        end
+        outb(5'h00, 8'h61);
+        for (int i = 0; i < 6; i++) begin
+            logic [7:0] want;
+            inb(5'(1 + i), v);
+            case (i) 0: want = 8'h02; 1: want = 8'h4E; 2: want = 8'h45; 3: want = 8'h32; 4: want = 8'h4B; default: want = 8'd1 + n[7:0]; endcase
+            check($sformatf("address %0d, PAR%0d", n + 1, i), v, want);
+        end
+    end
     if (errors == 0)
         $display("PASS netbridge_ne2000: PROM, remote DMA, TX, %0d RX frames; %0d bursts of the other master intact; %0d heartbeats",
                  frames, a_bursts, beats);

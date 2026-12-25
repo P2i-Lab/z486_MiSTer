@@ -20,6 +20,9 @@
 // NE2000 packet driver rely on that.
 //
 // irq is level, high while an enabled ISR bit is set.
+//
+// mac_add (P2i Lab) is added to the last byte of the address MAC: machines on one network need different addresses. It counts from the
+// next start of the guest's driver, which reads the PROM.
 module netbridge_ne2000 #(
     parameter [47:0] MAC  = 48'h02_4E_45_32_4B_01,  // default address, first byte in [47:40]
     parameter [28:0] BASE = 29'h7FE0000              // shared area (DDR word address)
@@ -27,6 +30,7 @@ module netbridge_ne2000 #(
     input  logic        clk,
     input  logic        reset,
     input  logic        enable,
+    input  logic  [2:0] mac_add,
 
     input  logic  [4:0] io_address,
     input  logic        io_read,
@@ -47,6 +51,7 @@ module netbridge_ne2000 #(
 );
 
 wire rst = reset || !enable;
+wire [7:0] mac_last = MAC[7:0] + {5'd0, mac_add};
 
 // ------------------------------------------------------------------ registers
 logic  [7:0] cr;                  // [7:6] page, [5:3] remote DMA, [2] TXP, [1] STA, [0] STP
@@ -90,14 +95,14 @@ netbridge_dpram #(.AW(13)) ram_odd (
 always_ff @(posedge clk) b_odd <= ram_addr_b[0];
 assign ram_q_b = b_odd ? q_o_b : q_e_b;
 
-function automatic [7:0] prom(input [4:0] a);
+function automatic [7:0] prom(input [4:0] a, input [7:0] last);
     case (a[4:1])
         4'd0: prom = MAC[47:40];
         4'd1: prom = MAC[39:32];
         4'd2: prom = MAC[31:24];
         4'd3: prom = MAC[23:16];
         4'd4: prom = MAC[15:8];
-        4'd5: prom = MAC[7:0];
+        4'd5: prom = last;
         4'd14, 4'd15: prom = 8'h57;
         default: prom = 8'h00;
     endcase
@@ -109,8 +114,8 @@ endfunction
 wire        wmode  = dcr[0];
 wire        r_ram  = raddr[15:14] == 2'b01;
 wire        r_prom = raddr[15:5] == 11'd0;
-wire  [7:0] dp_e   = r_ram ? q_e_a : r_prom ? prom({raddr[4:1], 1'b0}) : 8'hff;
-wire  [7:0] dp_o   = r_ram ? q_o_a : r_prom ? prom({raddr[4:1], 1'b1}) : 8'hff;
+wire  [7:0] dp_e   = r_ram ? q_e_a : r_prom ? prom({raddr[4:1], 1'b0}, mac_last) : 8'hff;
+wire  [7:0] dp_o   = r_ram ? q_o_a : r_prom ? prom({raddr[4:1], 1'b1}, mac_last) : 8'hff;
 wire  [7:0] dp_q   = (raddr[0] && !wmode) ? dp_o : dp_e;
 logic  [7:0] dp_hi;               // word mode: the high byte for 11h
 logic [12:0] hi_waddr;            // word mode: where a write at 11h goes
@@ -269,7 +274,7 @@ always_ff @(posedge clk) begin
         pstart <= 8'h46; pstop <= 8'h80; bnry <= 8'h46; curr <= 8'h47; tpsr <= 8'h40;
         tbcr <= 16'd0; tsr <= 8'd0; rsr <= 8'd0; raddr <= 16'd0; rcnt <= 16'd0;
         par[0] <= MAC[47:40]; par[1] <= MAC[39:32]; par[2] <= MAC[31:24];
-        par[3] <= MAC[23:16]; par[4] <= MAC[15:8];  par[5] <= MAC[7:0];
+        par[3] <= MAC[23:16]; par[4] <= MAC[15:8];  par[5] <= mac_last;
         for (k = 0; k < 8; k = k + 1) mar[k] <= 8'h00;
         io_readdata <= 8'hff;
     end

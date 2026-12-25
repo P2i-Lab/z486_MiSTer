@@ -141,8 +141,8 @@ static constexpr size_t   FB_MEM_SIZE  = 4 * 1024 * 1024;   // 64 banks * 64KB
 static std::vector<uint8_t> fb_mem(FB_MEM_SIZE, 0);
 // --ne2000 N (P2i Lab): the NE2000 card on IRQ 3 (N = 1) or IRQ 9 (2), and the ARM side's part of MiSTer NetBridge (its helper, protocol 2,
 // github.com/jnngill/MiSTer_NetBridge) with a network that sends every frame back, its two addresses exchanged. The shared area is at
-// 0x3FF00000 of the HPS's DDR. Not saved in checkpoints.
-static unsigned ne2000_mode = 0;
+// 0x3FF00000 of the HPS's DDR. Not saved in checkpoints. --ne2000-addr N (1 to 8): the menu's NE2000 Address.
+static unsigned ne2000_mode = 0, ne2000_addr = 1;
 static constexpr uint64_t NB_BASE = 0x3FF00000ull;
 static std::vector<uint8_t> nb_mem(0x3000, 0);
 static std::vector<std::vector<uint8_t>> nb_net;
@@ -158,7 +158,11 @@ static void netbridge_helper() {
 		if (n >= 12) std::swap_ranges(frame.begin(), frame.begin() + 6, frame.begin() + 6);
 		nb_net.push_back(frame);
 		nb_mem[9] = nb_mem[4];
-		if (++nb_sent <= 4) printf("netbridge: frame %llu sent, %u bytes\n", (unsigned long long)nb_sent, n);
+		if (++nb_sent <= 4) {
+			printf("netbridge: frame %llu sent, %u bytes, from", (unsigned long long)nb_sent, n);
+			for (unsigned i = 0; i < 6 && n >= 12; ++i) printf("%c%02X", i ? ':' : ' ', frame[i]);
+			printf("; the card's address ends in %02X\n", nb_mem[0x15]);
+		}
 	}
 	if (nb_mem[2] != nb_mem[8] && !nb_net.empty()) {    // the card has room, a frame waits
 		const std::vector<uint8_t>& frame = nb_net.front();
@@ -1481,6 +1485,12 @@ int main(int argc, char** argv) {
 				pace_sel_explicit = true;
 			} else if (arg == "--ne2000" && i + 1 < argc) {
 				ne2000_mode = static_cast<unsigned>(std::stoul(argv[++i])) & 3u;
+			} else if (arg == "--ne2000-addr" && i + 1 < argc) {
+				ne2000_addr = static_cast<unsigned>(std::stoul(argv[++i]));
+				if (ne2000_addr < 1 || ne2000_addr > 8) {
+					cerr << "--ne2000-addr takes 1 to 8\n";
+					return 1;
+				}
 			} else if (arg == "--cpu-speed" && i + 1 < argc) {
 				try {
 					cpu_speed_status = parse_cpu_speed(argv[++i]);
@@ -2641,6 +2651,7 @@ int main(int argc, char** argv) {
 		tb.status = (tb.status & ~(uint64_t{3} << 12)) |
 		            (uint64_t{pace_sel} << 12);
 	tb.status = (tb.status & ~(uint64_t{3} << 14)) | (uint64_t{ne2000_mode} << 14);
+	tb.status = (tb.status & ~(uint64_t{7} << 16)) | (uint64_t{ne2000_addr - 1} << 16);
 	tb.eval();
 
     if (!shared_directory.empty()) {
