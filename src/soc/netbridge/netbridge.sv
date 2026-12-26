@@ -40,6 +40,10 @@ module netbridge #(
     input  logic  [7:0] filter,                // bit 0 own address only (else everything),
                                                // bit 4 broadcast too, bit 5 multicast too
     output logic        helper,                // the helper answers
+    // P2i Lab: the address that the helper (version 3 and later) gives the card, a pulse of own_we with every fourth heartbeat: word 4 of
+    // the area, bytes 0-5 the address, byte 6 A5h while they are valid
+    output logic        own_we,
+    output logic [47:0] own_mac,
 
     // transmit
     input  logic        tx_start,              // pulse, tx_len valid
@@ -79,7 +83,8 @@ localparam [55:0] SIG     = 56'h74_65_4E_54_53_69_4D;    // "MiSTNet", 'M' first
 localparam [2:0] D_IDLE = 3'd0, D_WAIT = 3'd1, D_WR = 3'd2, D_TXRD = 3'd3,
                  D_TXACC = 3'd4, D_RXBYTE = 3'd5;
 logic  [2:0] dst;
-logic        dret;                 // D_WAIT for: 0 the helper's word, 1 RX data
+logic        dret;                 // D_WAIT for: 0 the helper's word (or the address it gives), 1 RX data
+logic        own_look, own_rd;     // the given address is to be read, is being read
 logic        init;                 // the helper's word not read yet
 logic        pub0, pub2, beat;     // words to write: state, MAC/filter, heartbeat
 logic  [7:0] hb;
@@ -108,6 +113,8 @@ assign tx_addr = tx_i;
 assign rx_we   = dst == D_RXBYTE && rx_byte;
 assign rx_addr = rx_bi - 11'd2;
 assign rx_data = rx_word[{rx_bi[2:0], 3'b000} +: 8];
+assign own_mac = {ddr_dout[7:0], ddr_dout[15:8], ddr_dout[23:16], ddr_dout[31:24], ddr_dout[39:32], ddr_dout[47:40]};
+assign own_we  = dst == D_WAIT && !ddr_rd && ddr_dout_ready && !dret && own_rd && ddr_dout[55:48] == 8'hA5;
 
 always_ff @(posedge clk) begin
     rx_start <= 1'b0;
@@ -121,6 +128,7 @@ always_ff @(posedge clk) begin
         rx_wait <= 1'b0; tx_busy <= 1'b0; tx_copy <= 1'b0; tx_sent <= 1'b0; tx_n <= 11'd0; tx_to <= '0;
         last_running <= 1'b0; last_mac <= '0; last_filter <= '0;
         rx_len <= 11'd0; rx_bcast <= 1'b0; rx_mcast <= 1'b0;
+        own_look <= 1'b0; own_rd <= 1'b0;
     end
     else begin
         if (ddr_rd && !ddr_busy) ddr_rd <= 1'b0;
@@ -150,6 +158,10 @@ always_ff @(posedge clk) begin
                     ddr_addr <= BASE + 29'd2; ddr_we <= 1'b1; ddr_be <= 8'hFF; pub2 <= 1'b0;
                     ddr_din <= {8'd0, filter, mac[7:0], mac[15:8], mac[23:16], mac[31:24], mac[39:32], mac[47:40]};
                     dst <= D_WR;
+                end
+                else if (own_look) begin
+                    ddr_addr <= BASE + 29'd4; ddr_rd <= 1'b1; dret <= 1'b0; own_look <= 1'b0; own_rd <= 1'b1;
+                    dst <= D_WAIT;
                 end
                 else if (poll_cnt == 0 && !beat && !init) begin
                     // heartbeat: the helper only serves an area whose signature keeps changing
@@ -185,8 +197,13 @@ always_ff @(posedge clk) begin
                         end
                         else dst <= D_RXBYTE;
                     end
+                    else if (own_rd) begin
+                        own_rd <= 1'b0;                 // own_we says whether it is an address
+                        dst <= D_IDLE;
+                    end
                     else begin
                         helper <= ddr_dout[23:16] == 8'hA5;
+                        own_look <= ddr_dout[23:16] == 8'hA5 && ddr_dout[31:24] >= 8'd3 && hb[1:0] == 2'd0;
                         if (init) begin
                             // carry on from whatever the helper last answered
                             rx_done <= ddr_dout[7:0];  rx_req <= ddr_dout[7:0];

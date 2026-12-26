@@ -120,7 +120,7 @@ module system (
 
     // NE2000 network card at 300h: 0 off, 1 IRQ 3, 2 IRQ 9 (src/soc/netbridge, by James Gill)
     input   [1:0] ne2000_mode,
-    input   [2:0] ne2000_addr,          // which of eight addresses the card has: 0 is 02:4E:45:32:4B:01, 7 ends in 08
+    input   [2:0] ne2000_addr,          // the card's address: 0 the helper's (02:4E:45:32:4B:01 without one), 1 to 7 its last byte
 
     // SignalTap anchors for the boot-ROM / reset-vector path.
     output [31:0] dbg_sd_avm_address,
@@ -1968,7 +1968,7 @@ netbridge_ne2000 ne2k
     .clk            (clk_sys),
     .reset          (reset || !boot_done),
     .enable         (ne2000_mode != 2'd0),
-    .mac_add        (ne2000_addr),
+    .mac_sel        (ne2000_addr),
     .io_address     (iobus_address[4:0]),
     .io_read        (iobus_read),
     .io_write       (iobus_write),

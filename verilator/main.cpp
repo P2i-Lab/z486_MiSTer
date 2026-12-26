@@ -141,8 +141,10 @@ static constexpr size_t   FB_MEM_SIZE  = 4 * 1024 * 1024;   // 64 banks * 64KB
 static std::vector<uint8_t> fb_mem(FB_MEM_SIZE, 0);
 // --ne2000 N (P2i Lab): the NE2000 card on IRQ 3 (N = 1) or IRQ 9 (2), and the ARM side's part of MiSTer NetBridge (its helper, protocol 2,
 // github.com/jnngill/MiSTer_NetBridge) with a network that sends every frame back, its two addresses exchanged. The shared area is at
-// 0x3FF00000 of the HPS's DDR. Not saved in checkpoints. --ne2000-addr N (1 to 8): the menu's NE2000 Address.
-static unsigned ne2000_mode = 0, ne2000_addr = 1;
+// 0x3FF00000 of the HPS's DDR. Not saved in checkpoints. --ne2000-addr N (1 to 7; 0 = Auto): the menu's NE2000 Address.
+// --ne2000-give 0123456789AB: the helper is of version 3 and gives the card this address.
+static unsigned ne2000_mode = 0, ne2000_addr = 0;
+static std::string ne2000_give;
 static constexpr uint64_t NB_BASE = 0x3FF00000ull;
 static std::vector<uint8_t> nb_mem(0x3000, 0);
 static std::vector<std::vector<uint8_t>> nb_net;
@@ -150,7 +152,11 @@ static uint64_t nb_sent = 0, nb_received = 0;
 static void netbridge_helper() {
 	static const char sig[] = "MiSTNet";
 	if (nb_mem[0] != 0xE7 || nb_mem[1] != 2 || memcmp(&nb_mem[0x18], sig, 7) != 0) return;
-	nb_mem[10] = 0xA5; nb_mem[11] = 2;
+	nb_mem[10] = 0xA5; nb_mem[11] = ne2000_give.empty() ? 2 : 3;
+	if (!ne2000_give.empty() && nb_mem[0x26] != 0xA5) {
+		for (unsigned i = 0; i < 6; ++i) nb_mem[0x20 + i] = uint8_t(std::stoul(ne2000_give.substr(2 * i, 2), nullptr, 16));
+		nb_mem[0x26] = 0xA5;
+	}
 	if (!(nb_mem[7] & 1)) return;                       // the card is stopped
 	if (nb_mem[4] != nb_mem[9]) {                       // a frame to send
 		const unsigned n = nb_mem[5] | (nb_mem[6] & 0x0Fu) << 8;
@@ -161,7 +167,9 @@ static void netbridge_helper() {
 		if (++nb_sent <= 4) {
 			printf("netbridge: frame %llu sent, %u bytes, from", (unsigned long long)nb_sent, n);
 			for (unsigned i = 0; i < 6 && n >= 12; ++i) printf("%c%02X", i ? ':' : ' ', frame[i]);
-			printf("; the card's address ends in %02X\n", nb_mem[0x15]);
+			printf("; the card's address");
+			for (unsigned i = 0; i < 6; ++i) printf("%c%02X", i ? ':' : ' ', nb_mem[0x10 + i]);
+			printf("\n");
 		}
 	}
 	if (nb_mem[2] != nb_mem[8] && !nb_net.empty()) {    // the card has room, a frame waits
@@ -1487,8 +1495,14 @@ int main(int argc, char** argv) {
 				ne2000_mode = static_cast<unsigned>(std::stoul(argv[++i])) & 3u;
 			} else if (arg == "--ne2000-addr" && i + 1 < argc) {
 				ne2000_addr = static_cast<unsigned>(std::stoul(argv[++i]));
-				if (ne2000_addr < 1 || ne2000_addr > 8) {
-					cerr << "--ne2000-addr takes 1 to 8\n";
+				if (ne2000_addr > 7) {
+					cerr << "--ne2000-addr takes 0 to 7\n";
+					return 1;
+				}
+			} else if (arg == "--ne2000-give" && i + 1 < argc) {
+				ne2000_give = argv[++i];
+				if (ne2000_give.size() != 12 || ne2000_give.find_first_not_of("0123456789abcdefABCDEF") != std::string::npos) {
+					cerr << "--ne2000-give takes twelve hexadecimal digits\n";
 					return 1;
 				}
 			} else if (arg == "--cpu-speed" && i + 1 < argc) {
@@ -2651,7 +2665,7 @@ int main(int argc, char** argv) {
 		tb.status = (tb.status & ~(uint64_t{3} << 12)) |
 		            (uint64_t{pace_sel} << 12);
 	tb.status = (tb.status & ~(uint64_t{3} << 14)) | (uint64_t{ne2000_mode} << 14);
-	tb.status = (tb.status & ~(uint64_t{7} << 16)) | (uint64_t{ne2000_addr - 1} << 16);
+	tb.status = (tb.status & ~(uint64_t{7} << 16)) | (uint64_t{ne2000_addr} << 16);
 	tb.eval();
 
     if (!shared_directory.empty()) {

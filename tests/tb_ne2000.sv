@@ -45,9 +45,9 @@ logic        ddr_rd, ddr_we;
 logic [63:0] ddr_din, ddr_dout;
 logic        ddr_busy = 0, ddr_dout_ready = 0;
 
-logic  [2:0] mac_add = 3'd0;
+logic  [2:0] mac_sel = 3'd0;
 netbridge_ne2000 dut (
-    .clk(clk), .reset(reset), .enable(1'b1), .mac_add(mac_add),
+    .clk(clk), .reset(reset), .enable(1'b1), .mac_sel(mac_sel),
     .io_address(io_address), .io_read(io_read), .io_write(io_write), .io_cs(io_cs),
     .io_writedata(io_writedata), .io_readdata(io_readdata), .irq(irq),
     .ddr_addr(b_addr), .ddr_rd(b_rd), .ddr_we(b_we), .ddr_din(b_din), .ddr_be(b_be),
@@ -112,6 +112,8 @@ logic [7:0] rxq [0:63][0:1599];
 integer     rxqlen [0:63];
 integer     rxq_head = 0, rxq_n = 0;
 integer     beats = 0;
+logic [7:0]  hver = 8'd2, give_ok = 8'hA5;         // P2i Lab: the helper's version, the address it gives and its mark
+logic [47:0] give = 48'h0A1B2C3D4E5F;
 
 function automatic bit sig_ok();
     sig_ok = sb('h18) == "M" && sb('h19) == "i" && sb('h1A) == "S" && sb('h1B) == "T" &&
@@ -129,7 +131,9 @@ initial begin
         end
         // live: the signature is there and the heartbeat moved lately
         if (sb(0) == 8'hE7 && sb(1) == 8'd2 && sig_ok() && $time / 10 - last_change < 3 * 'h8000) begin
-        wb(10, 8'hA5); wb(11, 8'd2);
+        wb(10, 8'hA5); wb(11, hver);
+        for (int i = 0; i < 6; i++) wb('h20 + i, give[8*(5 - i) +: 8]);
+        wb('h26, give_ok);
         if (sb(7) & 1) begin
         if (sb(4) != sb(9)) begin
             txlen = sb(5) | ((sb(6) & 15) << 8);
@@ -235,6 +239,22 @@ task automatic wait_isr(input [7:0] bits, input integer limit);
         if (!(v & bits)) repeat (50) @(posedge tclk);
     end
     if (!(v & bits)) begin $display("FAIL timeout waiting for ISR %h", bits); errors++; end
+endtask
+
+// P2i Lab: what a driver finds in the PROM, as words
+task automatic see_address(input string what, input [47:0] want);
+    outb(5'h00, 8'h21); outb(5'h0E, 8'h49);
+    set_rdma(16'h0000, 16'd32, 8'h0A);
+    for (int i = 0; i < 16; i++) begin
+        logic [7:0] lo, hi, w;
+        inb(5'h10, lo); inb(5'h11, hi);
+        w = (i < 6) ? want[8*(5 - i) +: 8] : (i >= 14) ? 8'h57 : 8'h00;
+        check($sformatf("%s, PROM word %0d", what, i), {hi, lo}, {w, w});
+    end
+endtask
+task automatic restart(input bit rst);                      // time for the helper and for a look at its word; first a reset or not
+    if (rst) begin reset = 1; repeat (5) @(posedge tclk); reset = 0; end
+    repeat (6 * 'h8000) @(posedge tclk);
 endtask
 
 logic [7:0] v, st, nx, ll, lh;
@@ -353,27 +373,33 @@ initial begin
     if (a_bursts < 50) begin $display("FAIL other master only finished %0d bursts", a_bursts); errors++; end
     if (beats < 3) begin $display("FAIL heartbeat moved only %0d times", beats); errors++; end
 
-    // P2i Lab: the menu's eight addresses: only the last byte moves, in the PROM and in the register that a reset loads
-    for (int n = 0; n < 8; n++) begin
-        mac_add = n[2:0]; reset = 1; repeat (5) @(posedge tclk);
-        reset = 0; repeat (20) @(posedge tclk);
-        outb(5'h00, 8'h21); outb(5'h0E, 8'h49);
-        set_rdma(16'h0000, 16'd32, 8'h0A);
-        for (int i = 0; i < 16; i++) begin
-            logic [7:0] lo, hi, want;
-            inb(5'h10, lo); inb(5'h11, hi);
-            case (i) 0: want = 8'h02; 1: want = 8'h4E; 2: want = 8'h45; 3: want = 8'h32; 4: want = 8'h4B;
-                     5: want = 8'd1 + n[7:0]; 14, 15: want = 8'h57; default: want = 8'h00; endcase
-            check($sformatf("address %0d, PROM word %0d", n + 1, i), {hi, lo}, {want, want});
-        end
-        outb(5'h00, 8'h61);
-        for (int i = 0; i < 6; i++) begin
-            logic [7:0] want;
-            inb(5'(1 + i), v);
-            case (i) 0: want = 8'h02; 1: want = 8'h4E; 2: want = 8'h45; 3: want = 8'h32; 4: want = 8'h4B; default: want = 8'd1 + n[7:0]; endcase
-            check($sformatf("address %0d, PAR%0d", n + 1, i), v, want);
-        end
+    // P2i Lab: the card's address, by the menu and by the helper
+    see_address("a helper of version 2 gives none", 48'h024E45324B01);
+    for (int n = 1; n < 8; n++) begin
+        mac_sel = n[2:0]; restart(1);
+        see_address($sformatf("menu: address %0d", n), 48'h024E45324B00 + 48'(n));
     end
+    hver = 8'd3; restart(1);
+    see_address("menu: address 7, a helper of version 3", 48'h024E45324B07);
+    mac_sel = 3'd0; restart(1);
+    see_address("menu: Auto, a helper of version 3", 48'h0A1B2C3D4E5F);
+    give = 48'h00E04C11220A; restart(0);
+    see_address("another address, no reset", 48'h00E04C11220A);
+    give_ok = 8'h00; give = 48'h111111111111; restart(0);
+    see_address("no mark: the last one stays", 48'h00E04C11220A);
+    restart(1);
+    see_address("no mark, after a reset", 48'h024E45324B01);
+    give_ok = 8'hA5; give = 48'h7E0102030405; restart(0);
+    set_rdma(16'h0000, 16'd12, 8'h0A);                      // in the middle of the driver's reading the helper gives another one
+    for (int i = 0; i < 6; i++) begin
+        logic [7:0] lo, hi, w;
+        if (i == 3) begin give = 48'h0A0B0C0D0E0F; restart(0); end
+        inb(5'h10, lo); inb(5'h11, hi);
+        w = (i == 0) ? 8'h7E : i[7:0];
+        check($sformatf("changed under way, PROM word %0d", i), {hi, lo}, {w, w});
+    end
+    restart(0);
+    see_address("after it", 48'h0A0B0C0D0E0F);
     if (errors == 0)
         $display("PASS netbridge_ne2000: PROM, remote DMA, TX, %0d RX frames; %0d bursts of the other master intact; %0d heartbeats",
                  frames, a_bursts, beats);

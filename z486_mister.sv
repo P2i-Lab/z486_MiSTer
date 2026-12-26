@@ -167,7 +167,7 @@ localparam CONF_STR = {
 	"P2oTU,RAM Size (at reset),64MB,128MB,16MB,32MB;", // Lowercase 'o' maps T/U to status[62:61]. P2i Lab (ramheld): at a reset.
 	"P2-;",
 	"P2O[102:101],NE2000 Network,Off,300h IRQ 3,300h IRQ 9;",
-	"h2P2O[109:107],NE2000 Address,1,2,3,4,5,6,7,8;", // P2i Lab, 2026-12-26: a different one for each MiSTer on a network
+	"h2P2O[109:107],NE2000 Address,Auto,1,2,3,4,5,6,7;", // P2i Lab, 2026-12-26: Auto: the one that netbridge on the ARM side gives
 	"P2-;",
 `ifdef P2I_CORE_486
 	// P2i Lab, 2026-12-04: the 486 core (P2I_CORE_486): Intel486 durations always, at the DX2-66 rate or
