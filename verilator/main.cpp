@@ -29,6 +29,9 @@
 #include <string>
 #include <vector>
 #include "verilated_save.h"
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
 
 #include "ide_hps.h"
 #include "cosim_host.h"
@@ -147,6 +150,17 @@ static unsigned ne2000_mode = 0, ne2000_addr = 0;
 static std::string ne2000_give;
 static constexpr uint64_t NB_BASE = 0x3FF00000ull;
 static std::vector<uint8_t> nb_mem(0x3000, 0);
+// --ne2000-shm FILE: the area is that file, mapped; the real helper (netbridge -m FILE) serves it, not netbridge_helper().
+static uint8_t* nb_shm = nullptr;
+static bool nb_map(const char* path) {
+	const int fd = ::open(path, O_RDWR | O_CREAT, 0666);
+	if (fd < 0 || ::ftruncate(fd, 0x3000) != 0) return false;
+	void* p = ::mmap(nullptr, 0x3000, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	::close(fd);
+	if (p == MAP_FAILED) return false;
+	nb_shm = static_cast<uint8_t*>(p);
+	return true;
+}
 static std::vector<std::vector<uint8_t>> nb_net;
 static uint64_t nb_sent = 0, nb_received = 0;
 static void netbridge_helper() {
@@ -1047,7 +1061,7 @@ static void step() {
 				memory_size = ddram_mem.size();
 				offset = byte_addr - DDR_SHMEM_BASE;
 			} else if (ne2000_mode && byte_addr >= NB_BASE && byte_addr < NB_BASE + nb_mem.size()) {
-				memory = nb_mem.data();
+				memory = nb_shm ? nb_shm : nb_mem.data();
 				memory_size = nb_mem.size();
 				offset = byte_addr - NB_BASE;
 			}
@@ -1065,7 +1079,10 @@ static void step() {
 		// DDR3 write (SVGA framebuffer + any other ddram writes), byte-enabled
 		if (ddr_pre_we && !ddr_pre_busy) {
 			uint64_t byte_addr = static_cast<uint64_t>(ddr_pre_addr) << 3;
-			for (int i = 0; i < 8; i++) {
+			const bool nb_word = nb_shm && ddr_pre_be == 0xFF && byte_addr >= NB_BASE && byte_addr < NB_BASE + nb_mem.size();
+			if (nb_word)                                    // a word in one piece, as the DDR3 port writes it
+				__atomic_store_n(reinterpret_cast<uint64_t*>(nb_shm + (byte_addr - NB_BASE)), ddr_pre_din, __ATOMIC_SEQ_CST);
+			for (int i = 0; i < 8 && !nb_word; i++) {
 				if (!((ddr_pre_be >> i) & 1)) continue;
 				uint8_t b = static_cast<uint8_t>((ddr_pre_din >> (8 * i)) & 0xFF);
 				uint64_t a = byte_addr + static_cast<uint64_t>(i);
@@ -1074,7 +1091,7 @@ static void step() {
 				} else if (a >= DDR_SHMEM_BASE && (a - DDR_SHMEM_BASE) < ddram_mem.size()) {
 					ddram_mem[a - DDR_SHMEM_BASE] = b;
 				} else if (ne2000_mode && a >= NB_BASE && (a - NB_BASE) < nb_mem.size()) {
-					nb_mem[a - NB_BASE] = b;
+					(nb_shm ? nb_shm : nb_mem.data())[a - NB_BASE] = b;
 				}
 			}
 #ifdef SIM_MISTERFS_HOST
@@ -1082,7 +1099,7 @@ static void step() {
                 misterfs_host_poll();
 #endif
 		}
-		if (ne2000_mode && (sim_time & 4095) < 2) netbridge_helper();   // (sim_time is even at a rising edge)
+		if (ne2000_mode && !nb_shm && (sim_time & 4095) < 2) netbridge_helper();   // (sim_time is even at a rising edge)
 		if (tb.fb_pal_wr) {
 			const uint32_t data = tb.fb_pal_data;
 			Pixel& pixel = fb_palette[tb.fb_pal_addr];
@@ -1493,6 +1510,11 @@ int main(int argc, char** argv) {
 				pace_sel_explicit = true;
 			} else if (arg == "--ne2000" && i + 1 < argc) {
 				ne2000_mode = static_cast<unsigned>(std::stoul(argv[++i])) & 3u;
+			} else if (arg == "--ne2000-shm" && i + 1 < argc) {
+				if (!nb_map(argv[++i])) {
+					cerr << "--ne2000-shm: cannot map " << argv[i] << "\n";
+					return 1;
+				}
 			} else if (arg == "--ne2000-addr" && i + 1 < argc) {
 				ne2000_addr = static_cast<unsigned>(std::stoul(argv[++i]));
 				if (ne2000_addr > 7) {
