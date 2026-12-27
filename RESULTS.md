@@ -1,6 +1,6 @@
 # Results of the two cores
 
-Every result we have for the 486 core and the Fast core, as of December 25, 2026. What was changed is in [CHANGES.md](CHANGES.md).
+Every result we have for the 486 core and the Fast core, as of December 27, 2026. What was changed is in [CHANGES.md](CHANGES.md).
 
 Contents: [On our MiSTer](#on-our-mister) · [Quake](#quake) · [3DBench](#3dbench-10c) · [TOPBENCH](#topbench-040b) · [SpeedSys](#speedsys-478) · [MP3s](#mp3s-with-winplay3) · [Windows and the Internet](#windows-and-the-internet) · [In simulation](#in-simulation) · [On the chip](#on-the-chip) · [What we do not know](#what-we-do-not-know)
 
@@ -21,6 +21,8 @@ One MiSTer, with an SDRAM module. The programs were started by hand and their re
 | Internet (PPP on COM1) | 115,200 bit/s \* | 115,200 bit/s \* |
 
 \* With earlier versions: z486dx2e, of December 10, for the 486 core; z486fast23, of December 18, at 100 MHz, for the Fast core.
+
+We now publish z486dx2q and z486fast29, of December 26. They differ from the versions measured here in the network card's address and in circuits made shorter, which change neither a result nor a duration ([In simulation](#in-simulation)). On December 27 we ran Quake on them again, on the same MiSTer: 44.2 s on the Fast core, as with z486fast28, and 154.7 s on the 486 core, 155.0 s with z486dx2p.
 
 The figures of real PCs below were published by other people. We name them each time.
 
@@ -55,6 +57,9 @@ How we got there, always demo3 on the same MiSTer:
 | December 15 | z486fast16 | [`93f7d29`](https://github.com/P2i-Lab/z486/commit/93f7d29adc77a6b1279688929ccce2bd4911593f) | 85 MHz | 13.4 |
 | December 18 | z486fast23 | [`c44f8e8`](https://github.com/P2i-Lab/z486/commit/c44f8e87706646a8f91529d0b3d557c7a57a507e) | 100 MHz | 21.2 |
 | December 25 | z486fast28 | [`42217a1`](https://github.com/P2i-Lab/z486/commit/42217a1ecc2c830ac6ce9a270943195f349558b0) | 110 MHz | 24.7 |
+| December 27 | z486fast29 | [`4b6c843`](https://github.com/P2i-Lab/z486/commit/4b6c843230c4fcaca848fbed0dec7ab283f26833) | 110 MHz | 24.6 |
+
+The last two took the same 44.2 s: they are less than a tenth of a second apart.
 
 At the pace of a 486DX2-66, the same versions gave 6.3 (z486fpu5), 6.6 (z486fpu7 and z486fpu8) and 7.0 (z486dx2e, [`902e5b4`](https://github.com/P2i-Lab/z486/commit/902e5b4cceb4a221077888021bc2ace603829851)).
 
@@ -99,12 +104,13 @@ Under Windows 3.11, the Fast core (tried with z486fast23) plays a 192 kbit/s MP3
 
 - Windows 3.11 and Windows 95 start and work on both cores. We have timed nothing there.
 - The Internet through COM1 at 115,200 bit/s, with the MiSTer's PPP mode: Trumpet Winsock and Netscape under Windows 3.11, and Windows 95.
-- The network card (NE2000) has not been tried on our MiSTer. [What it needs](CHANGES.md#a-network-card).
+- The network card (NE2000) over Wi-Fi, with our version of NetBridge: Windows 95 opens web pages in Internet Explorer 3, on both cores, and plays radio stations in Winamp. On December 27, with z486fast29 and then with z486dx2q, our test program had an address from the router in 10 to 14 ms; its 80 messages to the router all came back, in 1 to 38 ms, and 19 of the 20 to the Internet.
+- The network card by cable, with James Gill's NetBridge: a member of the MiSTer FPGA Discord has played DOOM against a real Pentium 166 with z486dx2p, and listened to web radio in Windows.
 - The shared folder (MiSTerFS) shows files and folders, and copies work in Windows 3.11 and Windows 95, with [our changes to the MiSTer's program](CHANGES.md#misterfs-the-shared-folder).
 
 ## In simulation
 
-The two versions that we publish are made from the same sources of the processor, [`42217a1`](https://github.com/P2i-Lab/z486/commit/42217a1ecc2c830ac6ce9a270943195f349558b0):
+The two versions that we publish are made from the same sources of the processor, [`4b6c843`](https://github.com/P2i-Lab/z486/commit/4b6c843230c4fcaca848fbed0dec7ab283f26833): those of December 25, [`42217a1`](https://github.com/P2i-Lab/z486/commit/42217a1ecc2c830ac6ce9a270943195f349558b0), with twelve circuits made shorter. On the new sources, 691 programs give the same results in the same number of clocks as on the old ones, on each core. The hard conditions that we ran again (six on the Fast core, four on the 486 core) showed no defect, and the whole PC starts to the MS-DOS prompt. The full list was run on `42217a1`:
 
 | Check | Fast core | 486 core |
 | --- | --- | --- |
@@ -119,31 +125,31 @@ The two versions that we publish are made from the same sources of the processor
 
 The few programs that do not end with success are the same on every version of ours. Four watch what the processor does in an unusual case, and never come to their end. One expects, bit for bit, the sines and tangents of z486's own calculation, not those of a 486. On the 486 core, two more expect the durations of the Fast core.
 
-The network card was checked in the simulated PC with our sources of December 22: it sent and received packets of 60 to 1,514 bytes without an error, on both cores. Windows 95 was not run in the simulator for these two versions.
+The network card was checked in the simulated PC with our sources of December 22: it sent and received packets of 60 to 1,514 bytes without an error, on both cores. Since then, two simulated PCs have played DOOM, Duke Nukem 3D and Quake with each other through our version of NetBridge, with the rules of a Wi-Fi network, and one of them has played DOOM with a real DOSBox. Windows 95 was not run in the simulator for these two versions.
 
 ## On the chip
 
 Quartus Prime Lite 17.0.2, for the MiSTer's Cyclone V:
 
-| | z486dx2p | z486fast28 |
+| | z486dx2q | z486fast29 |
 | --- | ---: | ---: |
 | Clock | 85 MHz | 110 MHz |
-| Logic used | 83 % | 85 % |
-| Worst setup slack, processor's clock | -4.109 ns | -4.712 ns |
-| Worst setup slack, HDMI clock | +0.826 ns | +0.639 ns |
-| Worst hold slack | +0.239 ns | +0.231 ns |
+| Logic used | 84 % | 84 % |
+| Worst setup slack, processor's clock | -4.199 ns | -4.729 ns |
+| Worst setup slack, HDMI clock | +0.392 ns | +0.689 ns |
+| Worst hold slack | +0.238 ns | +0.221 ns |
 
-**The processor's clock is above what Quartus guarantees** in its worst case: the slowest chip, at 100 °C. The official ao486 core is in the same case: compiled by us at its own 90 MHz, its worst slack is -5.850 ns. We keep our cores within the same proportion (-4.79 ns at 110 MHz), we choose among several compiles, and both cores have run Quake, TOPBENCH and SpeedSys on our MiSTer. But we have tried them on one board only.
+**The processor's clock is above what Quartus guarantees** in its worst case: the slowest chip, at 100 °C. The official ao486 core is in the same case: compiled by us at its own 90 MHz, its worst slack is -5.850 ns. We keep our cores within the same proportion (-4.79 ns at 110 MHz), we choose among several compiles, and both cores have run on our MiSTer. But we have tried them on one board only.
 
 **The SDRAM module is at its limit too.** At 110 MHz it works with a CAS latency of 3. The computed margin is about 1 ns on commands and used up on reads: between -0.3 and +0.3 ns before the clock edge, depending on the chips that one supposes, and -0.5 ns after it. At 100 MHz, z486fast23 had 1.510 and 1.064 ns. Our module follows; another one may not.
 
-**These sources give these files.** We compiled the published sources of z486fast28 again: with the date of the file set to the same day, Quartus gives the same RBF, byte for byte. The same holds for z486dx2p.
+**These sources give these files.** We compiled the published sources of z486fast29 again: with the date of the file set to the same day, Quartus gives the same RBF, byte for byte. The same holds for z486dx2q.
 
 ## What we do not know
 
-- How z486dx2p runs Windows, MP3s and the Internet: we have only run DOS programs with it.
-- How z486fast28 runs on other boards and with other SDRAM modules.
-- Whether the network card works on a real MiSTer in our cores.
+- How z486dx2q runs Windows 3.11 and MP3s: the last tries were with z486dx2e.
+- How z486fast29 runs on other boards and with other SDRAM modules.
+- How games run over Wi-Fi, over the Internet or with DOSBox on a real MiSTer: only in simulation so far.
 - How much power is left for other programs while an MP3 plays.
 - How fast Windows itself is: nothing was timed there.
 - The known faults and limits are at the end of the [processor's list of changes](https://github.com/P2i-Lab/z486/blob/p2i/CHANGES.md#9-known-limits).

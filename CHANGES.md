@@ -22,9 +22,10 @@ z486 decoded the addresses of COM1 but had no serial port behind them: Windows c
 An NE2000, at address 300h with IRQ 3 or 9: [`e0b8d24`](https://github.com/P2i-Lab/z486_MiSTer/commit/e0b8d24dd7f242c38cc5bbabaa2cd3423b2302cc), [`5d7d604`](https://github.com/P2i-Lab/z486_MiSTer/commit/5d7d604a564e2232eaca0e33ab4910cf311edd4f). It is the work of James Gill (jnngill), part of [MiSTer NetBridge](https://github.com/jnngill/MiSTer_NetBridge) and offered to nand2mario's core in [pull request 130](https://github.com/nand2mario/z486_MiSTer/pull/130).
 
 - It is off until you choose "300h IRQ 3" in the menu, under Hardware, NE2000 Network. The MIDI output already uses IRQ 9.
-- It needs a network cable (Wi-Fi does not work), an NE2000 driver in DOS or Windows, and the `netbridge` helper on the MiSTer: the page of NetBridge explains how to install it.
-- Every card has the same hardware address, so only one MiSTer with it can be on a network.
-- Its author tried it on a real MiSTer, with MS-DOS and Windows 95. In our two cores it has only run in simulation, with our sources of December 22: a program on a boot floppy sends and receives 40 packets of 60 to 1,514 bytes and compares every byte ([`1febc2c`](https://github.com/P2i-Lab/z486_MiSTer/commit/1febc2ca91c77e89027f90bcf465734d254bc86f)), and MS-DOS and Windows 3.11 start with the card on.
+- It needs a network driver in DOS or Windows, and the `netbridge` helper on the MiSTer. James Gill's helper works by cable. We have made a version of it that adds Wi-Fi, several MiSTers on one network, and IPX games over the Internet in the way of DOSBox: [our guide in pictures](https://p2i-lab.com/486/lan.html) has the files, with their sources, and explains the settings.
+- **An address of its own on each MiSTer.** Every card had the same hardware address, 02:4E:45:32:4B:01, so two of them on one network got in each other's way. The card now takes the address that our helper gives it: the MiSTer's own one on Wi-Fi, where an access point lets no other through, and one of its own for each MiSTer on a cable. With James Gill's helper, or without any, it keeps the old address, and "NE2000 Address" in the menu can change its last digit: [`c85c7b3`](https://github.com/P2i-Lab/z486_MiSTer/commit/c85c7b392c9f1a2e82d5ee3e68e8e555c90a4063), [`a7ebe5f`](https://github.com/P2i-Lab/z486_MiSTer/commit/a7ebe5ffa86b53a88a4059633b679662d43181b5).
+- On a real MiSTer: by cable, with James Gill's helper and z486dx2p, a member of the MiSTer FPGA Discord has listened to web radio in Windows and played DOOM against a real Pentium 166. Over Wi-Fi, with our helper, Windows 95 opens web pages and plays radio stations on our MiSTer.
+- In simulation only so far: games between two of our PCs over Wi-Fi and over the Internet, and games with DOSBox. DOOM, Duke Nukem 3D and Quake have run that way.
 
 ## Memory
 
@@ -72,6 +73,7 @@ Four corrections by janisc, with programs that show them ([`81389e1`](https://gi
 ## BIOS and start
 
 - The BIOS image is the one of nand2mario's release `20261211`, with an answer for Windows NT 4, which asks for a PCI BIOS: [`d0f592e`](https://github.com/P2i-Lab/z486_MiSTer/commit/d0f592ec77bf38c28f7c13d993fb9c562a11891e), by nand2mario, and [`9b7e52b`](https://github.com/P2i-Lab/z486_MiSTer/commit/9b7e52b89a57eb721757b8c5989bbdeadc2dfd4a). The `boot0.rom` of before still works.
+- **The BIOS waits longer for the disk:** about half a minute, where it gave up after less than a second. A message of the MiSTer's menu, such as the one that comes when a CD is unmounted, can stop the PC's disks for a second. Programs that read the disk through the BIOS then got an error; among them is Windows 95, when it runs its disks in MS-DOS compatibility mode. The new `boot0.rom` differs from the one before in two bytes, and our MiSTer has passed this test with it: [`024c9a7`](https://github.com/P2i-Lab/z486_MiSTer/commit/024c9a72b36d7f0ad4d8b479faa9b5cbe647d168). We have proposed the same change to nand2mario ([pull request 147](https://github.com/nand2mario/z486_MiSTer/pull/147)), and one that removes the stop itself to the MiSTer project ([pull request 1494](https://github.com/MiSTer-devel/Main_MiSTer/pull/1494)).
 - There is one copy of the BIOS instead of two. The second one lay in the memory that programs may use: when a program had written over it, a reset of the processor alone ran whatever stood there: [`d8535dd`](https://github.com/P2i-Lab/z486_MiSTer/commit/d8535ddc2b1c7f0cb5971692287dd721b4017a5b).
 - "RAM Size" in the menu now takes effect at a reset ([`d8535dd`](https://github.com/P2i-Lab/z486_MiSTer/commit/d8535ddc2b1c7f0cb5971692287dd721b4017a5b)), and the processor knows how much memory is installed ([`4fa4da0`](https://github.com/P2i-Lab/z486_MiSTer/commit/4fa4da02075a46271a3f1ea840ed65b85ab8edc1)).
 
@@ -92,6 +94,7 @@ The whole PC runs in Verilator (`verilator/`), with the image of an ordinary DOS
 - The disk image is mapped instead of read into memory: two runs of one disk share it instead of taking 2 GB each: [`7ac2e59`](https://github.com/P2i-Lab/z486_MiSTer/commit/7ac2e59369468d50c953533baa7c2e25a746ba4d).
 - A floppy drive can be added to a PC restored from a saved state: [`24ca76d`](https://github.com/P2i-Lab/z486_MiSTer/commit/24ca76def72b7d43bea224573255e18722dbe92d).
 - A network for the simulated network card, which sends every packet back: [`1febc2c`](https://github.com/P2i-Lab/z486_MiSTer/commit/1febc2ca91c77e89027f90bcf465734d254bc86f).
+- The simulated card can use the real `netbridge` helper: two simulated PCs then play on one network: [`8085fa7`](https://github.com/P2i-Lab/z486_MiSTer/commit/8085fa719535e41a26c1761c7479ab3e6bc83cf9).
 - A run that is stopped still prints the counts of its checks: [`6f9cb00`](https://github.com/P2i-Lab/z486_MiSTer/commit/6f9cb00c7fb61ea23b73adb0650e388c10f33202).
 
 ## MiSTerFS, the shared folder
@@ -201,9 +204,21 @@ It should also work with the official z486 and ao486 cores, since nothing change
 - [`6f9cb00`](https://github.com/P2i-Lab/z486_MiSTer/commit/6f9cb00c7fb61ea23b73adb0650e388c10f33202) Simulator: a run ends with the text's final blocks, SIGTERM stops it
 - [`7b4907c`](https://github.com/P2i-Lab/z486_MiSTer/commit/7b4907cd5a513df5513900954c84783426cb767c) build: a 110 MHz profile for the Fast core
 
+**December 26**
+
+- [`c85c7b3`](https://github.com/P2i-Lab/z486_MiSTer/commit/c85c7b392c9f1a2e82d5ee3e68e8e555c90a4063) NE2000: a choice of eight addresses in the menu
+- [`a7ebe5f`](https://github.com/P2i-Lab/z486_MiSTer/commit/a7ebe5ffa86b53a88a4059633b679662d43181b5) NE2000: the card takes the address that the helper gives
+- [`8085fa7`](https://github.com/P2i-Lab/z486_MiSTer/commit/8085fa719535e41a26c1761c7479ab3e6bc83cf9) Simulator: --ne2000-shm FILE, the real netbridge serves the network card
+
+**December 27**
+
+- [`024c9a7`](https://github.com/P2i-Lab/z486_MiSTer/commit/024c9a72b36d7f0ad4d8b479faa9b5cbe647d168) BIOS: boot0.rom waits for the disk for half a minute
+
 The versions:
 
 - z486fast23, December 18: [`9da0fe2`](https://github.com/P2i-Lab/z486_MiSTer/commit/9da0fe29eab2c710a0d7a59c506afba605058811) (tag `z486fast23-20261218`)
 - z486dx2k, December 18: [`b27ad04`](https://github.com/P2i-Lab/z486_MiSTer/commit/b27ad04add38fc1c39703b1b466ddc9569f71b45) (tag `z486dx2k-20261218`)
 - z486fast28, December 25: [`445fb43`](https://github.com/P2i-Lab/z486_MiSTer/commit/445fb4337b823c361a69986a6adcad69f4cb7c10) (tag `z486fast28-20261225`)
 - z486dx2p, December 25: [`420e1ae`](https://github.com/P2i-Lab/z486_MiSTer/commit/420e1ae2880f39281d06c7fc0e23f9f2cbf3fee0) (tag `z486dx2p-20261225`)
+- z486fast29, December 26: [`c42db5a`](https://github.com/P2i-Lab/z486_MiSTer/commit/c42db5af9f179c50fae600ba33b87251c69ab650) (tag `z486fast29-20261226`)
+- z486dx2q, December 26: [`42252a6`](https://github.com/P2i-Lab/z486_MiSTer/commit/42252a6da763860bc84342512002a4e5088c238e) (tag `z486dx2q-20261226`)
