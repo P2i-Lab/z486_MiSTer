@@ -255,7 +255,7 @@ module tb_main_memory_svga #(parameter ENABLE_SHARED_MAILBOX = 0);
             #1;
         end while (!cpu_resp_valid);
 
-        if (cpu_dout !== 32'h3333_3333)
+        if (cpu_dout[7:0] !== 8'h33)              // (svpl) a read of one byte: its lane; the others hold their own bytes
             $fatal(1, "planar SVGA selected-plane read mismatch: %08x", cpu_dout);
 
         @(negedge clk);
@@ -276,7 +276,7 @@ module tb_main_memory_svga #(parameter ENABLE_SHARED_MAILBOX = 0);
             $fatal(1, "planar SVGA write address mismatch: %08x", fb_ddram_addr);
         if (fb_ddram_be !== 8'hA0)
             $fatal(1, "planar SVGA map mask mismatch: %02x", fb_ddram_be);
-        if (fb_ddram_din !== 64'h4433_2211_0000_0000)
+        if (fb_ddram_din[63:32] !== 32'h4433_2211)   // (svpl) the four lanes that the byte enables name
             $fatal(1, "planar SVGA latch data mismatch: %016x", fb_ddram_din);
 
         @(negedge clk);

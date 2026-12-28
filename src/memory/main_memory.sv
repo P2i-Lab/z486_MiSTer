@@ -102,6 +102,20 @@ reg [31:0] vga_dout;
 reg vga_accepted;
 reg fb_read_high_dword;
 reg fb_linear;              // FB access through the linear aperture (packed dwords)
+// P2i Lab (svpl, 2026-12-29): THE FRAME BUFFER WITHOUT CHAIN-4: every byte of the window is a group of four
+// pixels, and a 64-bit word of the DDR3 holds the groups of two neighbours. An access of the processor is all
+// its bytes: those of one half of the double word take one access of the DDR3, those of both halves two, the
+// lower half first. (It was one group, that of the lowest byte: a word or a double word written there left the
+// other groups as they were, and one read there gave the same byte in all its places.)
+reg fb_more;                // the upper half comes behind this access
+reg fb_second;              // this access is that upper half's
+reg fb_hi_odd;              // a read's: its last byte is the odd one (whose group the latches keep)
+reg fb_hi_latch;            // a write's: its data are the latches (write mode 1)
+reg  [7:0] fb_hi_be;        //   its byte enables
+reg [15:0] fb_hi_din;       //   and its two bytes
+wire [1:0] fb_pl_en = (|cpu_be[1:0]) ? cpu_be[1:0] : cpu_be[3:2];         // the first access: its two bytes
+wire [15:0] fb_pl_d = (|cpu_be[1:0]) ? cpu_din[15:0] : cpu_din[31:16];
+wire       fb_pl_two = (|cpu_be[1:0]) && (|cpu_be[3:2]);
 reg shared_enabled;
 reg fb_shared;
 reg [7:0] shared_read_left;
@@ -222,6 +236,11 @@ assign fb_ddram_we       = (state == FB_WRITE);
 // !vga_busy. Drive rd combinationally from the state, exactly like fb_ddram_we.
 assign fb_ddram_rd       = (state == FB_READ);
 assign fb_ddram_burstcnt = 8'd1;
+// P2i Lab (svpl): the selected plane of the two groups that the DDR3 gives
+wire [15:0] fb_plane_bytes = (vga_read_plane == 2'd0) ? {fb_ddram_dout[39:32], fb_ddram_dout[7:0]} :
+                             (vga_read_plane == 2'd1) ? {fb_ddram_dout[47:40], fb_ddram_dout[15:8]} :
+                             (vga_read_plane == 2'd2) ? {fb_ddram_dout[55:48], fb_ddram_dout[23:16]} :
+                                                        {fb_ddram_dout[63:56], fb_ddram_dout[31:24]};
 // SVGA framebuffer base in DDR3 = byte 0x3F80_0000 = {4'h3,6'b111110,22'h0},
 // matching FB_BASE = {4'h3,6'b111110,vga_start_addr,2'b00} in z486_mister.sv.
 // Chain-4 exposes packed bytes. In planar mode each aperture byte addresses a
@@ -253,6 +272,8 @@ always @(posedge clk) begin
         fb_ddram_be <= 0;
         fb_read_high_dword <= 0;
         fb_linear <= 0;
+        fb_more <= 0;
+        fb_second <= 0;
     end else begin
         vga_read <= 0;
         vga_write <= 0;
@@ -293,6 +314,8 @@ always @(posedge clk) begin
                 end
 
                 fb_shared <= 0;
+                fb_more <= 0;
+                fb_second <= 0;
                 if (cpu_valid && shared_rgn) begin
                     vga_accepted <= 1;
                     vga_busy <= 1;
@@ -363,7 +386,9 @@ always @(posedge clk) begin
                                 fb_read_high_dword <= cpu_addr[2];
                             end else begin
                                 fb_ddram_addr <= framebuffer_byte_address(vga_rd_seg) >> 3;
-                                fb_read_high_dword <= cpu_be[1] | cpu_be[3];
+                                fb_read_high_dword <= fb_pl_en[1];
+                                fb_more <= fb_pl_two;                       // P2i Lab (svpl)
+                                fb_hi_odd <= cpu_be[3];
                             end
                         end else begin
                             state <= VGA_READ;
@@ -378,28 +403,14 @@ always @(posedge clk) begin
                             fb_ddram_din  <= cpu_addr[2] ? {cpu_din, 32'b0} : {32'b0, cpu_din};
                         end else begin
                             fb_ddram_addr <= framebuffer_byte_address(vga_wr_seg) >> 3;
-                            fb_ddram_be   <= (cpu_be[1] | cpu_be[3]) ?
-                                             {vga_map_mask, 4'b0} : {4'b0, vga_map_mask};
-                            if (vga_write_mode == 2'd1) begin
-                                fb_ddram_din <= (cpu_be[1] | cpu_be[3]) ?
-                                                  {vga_data, 32'b0} : {32'b0, vga_data};
-                            end else if (cpu_be[0]) begin
-                                fb_ddram_din <= (cpu_be[1] | cpu_be[3]) ?
-                                                  {{4{cpu_din[7:0]}}, 32'b0} :
-                                                  {32'b0, {4{cpu_din[7:0]}}};
-                            end else if (cpu_be[1]) begin
-                                fb_ddram_din <= (cpu_be[1] | cpu_be[3]) ?
-                                                  {{4{cpu_din[15:8]}}, 32'b0} :
-                                                  {32'b0, {4{cpu_din[15:8]}}};
-                            end else if (cpu_be[2]) begin
-                                fb_ddram_din <= (cpu_be[1] | cpu_be[3]) ?
-                                                  {{4{cpu_din[23:16]}}, 32'b0} :
-                                                  {32'b0, {4{cpu_din[23:16]}}};
-                            end else begin
-                                fb_ddram_din <= (cpu_be[1] | cpu_be[3]) ?
-                                                  {{4{cpu_din[31:24]}}, 32'b0} :
-                                                  {32'b0, {4{cpu_din[31:24]}}};
-                            end
+                            // P2i Lab (svpl): each byte its group of pixels, through the map mask
+                            fb_ddram_be  <= {{4{fb_pl_en[1]}} & vga_map_mask, {4{fb_pl_en[0]}} & vga_map_mask};
+                            fb_ddram_din <= (vga_write_mode == 2'd1) ? {2{vga_data}} :
+                                                                       {{4{fb_pl_d[15:8]}}, {4{fb_pl_d[7:0]}}};
+                            fb_more      <= fb_pl_two;
+                            fb_hi_be     <= {{4{cpu_be[3]}} & vga_map_mask, {4{cpu_be[2]}} & vga_map_mask};
+                            fb_hi_din    <= cpu_din[31:16];
+                            fb_hi_latch  <= (vga_write_mode == 2'd1);
                         end
                     end else if (vga_dword_write_ok && (cpu_be == 4'hF)) begin
                         // All four bytes at once; VGA_WRITE then completes
@@ -415,7 +426,12 @@ always @(posedge clk) begin
                 end
             end
             FB_WRITE:
-                if (!fb_ddram_busy) begin   // DDR3 accepted the write
+                if (!fb_ddram_busy && fb_more) begin        // P2i Lab (svpl): the upper half
+                    fb_more <= 0;
+                    fb_ddram_addr[0] <= 1'b1;
+                    fb_ddram_be <= fb_hi_be;
+                    if (!fb_hi_latch) fb_ddram_din <= {{4{fb_hi_din[15:8]}}, {4{fb_hi_din[7:0]}}};
+                end else if (!fb_ddram_busy) begin   // DDR3 accepted the write
                     vga_wr_done <= 1;
                     state <= IDLE;
                     vga_busy <= 0;
@@ -428,27 +444,24 @@ always @(posedge clk) begin
                 if (fb_ddram_dout_ready) begin
                     if (!vga_chain4 && !fb_linear) begin
                         // VGA reads load all four plane latches and return the
-                        // selected plane. Replication makes the selected byte
-                        // available in whichever CPU byte lane requested it.
+                        // selected plane of each byte (svpl: a lane its own byte).
                         vga_data <= fb_read_high_dword ?
                                       fb_ddram_dout[63:32] : fb_ddram_dout[31:0];
-                        case (vga_read_plane)
-                            2'd0: vga_dout <= {4{fb_read_high_dword ?
-                                                  fb_ddram_dout[39:32] : fb_ddram_dout[7:0]}};
-                            2'd1: vga_dout <= {4{fb_read_high_dword ?
-                                                  fb_ddram_dout[47:40] : fb_ddram_dout[15:8]}};
-                            2'd2: vga_dout <= {4{fb_read_high_dword ?
-                                                  fb_ddram_dout[55:48] : fb_ddram_dout[23:16]}};
-                            2'd3: vga_dout <= {4{fb_read_high_dword ?
-                                                  fb_ddram_dout[63:56] : fb_ddram_dout[31:24]}};
-                        endcase
+                        vga_dout[31:16] <= fb_plane_bytes;
+                        if (!fb_second) vga_dout[15:0] <= fb_plane_bytes;
                     end else begin
                         // CPU dword = high/low half of the 64-bit DDR3 word it addressed
                         vga_dout <= fb_read_high_dword ?
                                       fb_ddram_dout[63:32] : fb_ddram_dout[31:0];
                     end
-                    vga_dout_ready <= 1;
-                    if (fb_shared && shared_read_left > 1) begin
+                    vga_dout_ready <= !fb_more;
+                    if (fb_more) begin                                      // P2i Lab (svpl): the upper half
+                        fb_more <= 0;
+                        fb_second <= 1;
+                        fb_ddram_addr[0] <= 1'b1;
+                        fb_read_high_dword <= fb_hi_odd;
+                        state <= FB_READ;
+                    end else if (fb_shared && shared_read_left > 1) begin
                         // I-cache line reads still need every dword response,
                         // even though the shared line is never installed.
                         shared_read_left <= shared_read_left - 1'b1;
