@@ -166,6 +166,22 @@ $(OBJ_DIR)/Vtb_vga_corner_cases: tb_vga_corner_cases.sv ../src/soc/vga.v ../src/
 	$(VERILATOR) --binary --timing -Wno-fatal --Mdir $(OBJ_DIR)/vga_corner_cases \
 		--top-module tb_vga_corner_cases $^ -o ../Vtb_vga_corner_cases
 
+# P2i Lab: the interrupt controllers, the acknowledge bridge and the keyboard controller, with a processor that works like Windows 95 (end of
+# interrupt by number, at the entry): each vector must be the interrupt that the controllers mark as served, each mouse and keyboard byte must arrive
+.PHONY: test-irq-ack
+test-irq-ack: $(OBJ_DIR)/Vtb_irq_ack
+	./$(OBJ_DIR)/Vtb_irq_ack +seed=1 +ends=40000
+	./$(OBJ_DIR)/Vtb_irq_ack +seed=2 +ends=40000 +poll
+
+test: test-irq-ack
+
+$(OBJ_DIR)/ps2_device_mod.sv: ../sys/hps_io.sv | $(OBJ_DIR)
+	sed -n '/^module ps2_device/,/^endmodule/p' $< > $@
+
+$(OBJ_DIR)/Vtb_irq_ack: tb_irq_ack.sv ../src/pic_inta_bridge.sv ../src/soc/pic.v ../src/soc/ps2.v ../src/common/simple_fifo.v $(OBJ_DIR)/ps2_device_mod.sv | $(OBJ_DIR)
+	$(VERILATOR) --binary --timing -Wno-fatal --Mdir $(OBJ_DIR)/irq_ack \
+		--top-module tb_irq_ack $^ -o ../Vtb_irq_ack
+
 $(OBJ_DIR):
 	mkdir -p $@
 

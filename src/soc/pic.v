@@ -55,6 +55,11 @@ wire [7:0] sla_readdata;
 wire       sla_int;
 wire [7:0] sla_vector;
 wire       sla_select = sla_active && (mas_vector[2:0] == 2);
+// P2i Lab (intvec, 2026-12-28): the bridge to the processor (pic_inta_bridge.sv) takes the vector one clock before interrupt_done comes here. What
+// is marked as served is what was shown in that clock: a request of higher priority that comes in between stays pending. (It was marked as served
+// without ever being given to the processor, and the interrupt that the processor did run was not marked at all.)
+reg        ack_sla = 1'b0;
+always @(posedge clk) ack_sla <= sla_select;
 
 i8259 pic_mas
 (
@@ -91,7 +96,7 @@ i8259 pic_sla
 
 	.interrupt_do(sla_int),
 	.interrupt_vector(sla_vector),
-	.interrupt_done(sla_select & interrupt_done)
+	.interrupt_done(ack_sla & interrupt_done)
 );
 
 assign interrupt_vector = sla_select ? sla_vector : mas_vector;
@@ -314,12 +319,21 @@ always @(posedge clk) begin
 	else                 interrupt_do <= irq;
 end
 
-wire acknowledge_not_spurious = (polled && io_read_valid) || (interrupt_done && ~spurious);
+reg spurious;
+// P2i Lab (intvec): what was shown one clock ago, when the bridge took the vector
+reg  [2:0] shown_v = 3'd0;
+reg        ack_sp = 1'b0;
+always @(posedge clk) begin
+	shown_v <= interrupt_vector[2:0];
+	ack_sp  <= spurious;
+end
+wire [2:0] ack_v = interrupt_done ? shown_v : interrupt_vector[2:0];
+
+wire acknowledge_not_spurious = (polled && io_read_valid) || (interrupt_done && ~ack_sp);
 wire acknowledge              = (polled && io_read_valid) || interrupt_done;
 
 wire spurious_start = interrupt_do && ~interrupt_done && ~irq;
 
-reg spurious;
 always @(posedge clk) begin
 	if(rst_n == 1'b0)           spurious <= 1'd0;
 	else if(init_icw1)          spurious <= 1'b0;
@@ -340,6 +354,6 @@ always @(posedge clk) begin
 	else if(irq || interrupt_do) interrupt_vector <= { interrupt_offset, irq_value };
 end
 
-wire [7:0] interrupt_vector_bits = 8'h01 << interrupt_vector[2:0];
+wire [7:0] interrupt_vector_bits = 8'h01 << ack_v;
 
 endmodule
