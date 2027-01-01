@@ -48,18 +48,16 @@ localparam AUDIO_DW = 16;
 localparam CE_RATE = AUDIO_RATE*AUDIO_DW*8;
 localparam FILTER_DIV = (CE_RATE/(AUDIO_RATE*32))-1;
 
-wire [31:0] real_ce = sample_rate ? {CE_RATE[30:0],1'b0} : CE_RATE[31:0];
-
+// P2i Lab (audpost, space only, 2026-12-31): the clock is 4 times CE_RATE, so the former 32-bit accumulator only ever held 0 to 3 times CE_RATE
+// and gave a pulse every 4 clocks, or every 2: a counter of two bits and its carry.
+generate if(CLK_RATE != 4*CE_RATE) begin : g_rate
+	initial $error("audio_out: CLK_RATE is not 4 x CE_RATE");
+end endgenerate
 reg mclk_ce;
 always @(posedge clk) begin
-	reg [31:0] cnt;
+	reg [1:0] cnt = 0;
 
-	mclk_ce = 0;
-	cnt = cnt + real_ce;
-	if(cnt >= CLK_RATE) begin
-		cnt = cnt - CLK_RATE;
-		mclk_ce = 1;
-	end
+	{mclk_ce, cnt} <= {1'b0, cnt} + (sample_rate ? 3'd2 : 3'd1);
 end
 
 reg i2s_ce;
@@ -128,18 +126,18 @@ always @(posedge clk) begin
 	sample_ce <= !div;
 end
 
-reg flt_ce;
+// (audpost) the former accumulator, less CLK_RATE: one adder; not negative = the pulse
+reg  [31:0] fltw = -CLK_RATE;
+wire        flt_ce = ~fltw[31];
 always @(posedge clk) begin
-	reg [31:0] cnt = 0;
-
-	flt_ce = 0;
-	cnt = cnt + {flt_rate[30:0],1'b0};
-	if(cnt >= CLK_RATE) begin
-		cnt = cnt - CLK_RATE;
-		flt_ce = 1;
-	end
+	fltw <= fltw + {flt_rate[30:0],1'b0} - (fltw[31] ? 32'd0 : CLK_RATE[31:0]);
 end
 
+`ifdef MISTER_DISABLE_ALSA
+// (audpost) the core's samples come from registers on this same clock
+wire [15:0] cl = core_l;
+wire [15:0] cr = core_r;
+`else
 reg [15:0] cl,cr;
 always @(posedge clk) begin
 	reg [15:0] cl1,cl2;
@@ -151,6 +149,7 @@ always @(posedge clk) begin
 	cr1 <= core_r; cr2 <= cr1;
 	if(cr2 == cr1) cr <= cr2;
 end
+`endif
 
 reg a_en1 = 0, a_en2 = 0;
 always @(posedge clk, posedge reset) begin
@@ -199,6 +198,22 @@ IIR_filter #(.use_params(0)) IIR_filter
 	.output_r(acr)
 );
 
+`ifdef MISTER_DISABLE_ALSA
+wire [15:0] al, ar;
+aud_post aud_post
+(
+	.clk(clk),
+	.ce(sample_ce),
+	.sample_rate(sample_rate),
+	.mute(~a_en2),
+	.att(att),
+	.mix(mix),
+	.din_l(acl),
+	.din_r(acr),
+	.out_l(al),
+	.out_r(ar)
+);
+`else
 wire [15:0] adl;
 DC_blocker dcb_l
 (
@@ -252,6 +267,7 @@ aud_mix_top audmix_r
 	.pre_out(audio_r_pre),
 	.out(ar)
 );
+`endif
 
 endmodule
 
@@ -291,6 +307,117 @@ always @(posedge clk) if (ce) begin
 
 	//clamping
 	out <= ^a4[16:15] ? {a4[16],{15{a4[15]}}} : a4[15:0];
+end
+
+endmodule
+
+// P2i Lab (audpost, space only, 2026-12-31): the two DC blockers and the two output mixers (below) as one bit-serial unit for both channels, when no
+// Linux sound is mixed in (MISTER_DISABLE_ALSA). The same samples to the last bit; they leave six sample periods (0.13 ms) earlier.
+// Every number goes through least significant bit first, a channel in 98 clocks, both in 196 of the 256 between two samples at 96 kHz:
+//   clocks 0..39   the DC blocker: y = sat(e<<23 - e<<13 (12 at 96 kHz) + y - (y >>> 9 (10))), e = the input's change since the last sample
+//                  (din<<23 >>> 10 is din<<13 exactly, so the former x0 - x1 is e<<23 - e<<13)
+//   clocks 40..79  y goes round into the other half of its ring, saturated; its bits 38..23 are the sample
+//   clocks 66..97  the mix with the other side's last sample (none, 1/8, 1/4, 1/2), and the volume, which leaves out the first bits of the result
+module aud_post
+(
+	input             clk,
+	input             ce,             // a new sample stands at din from the next clock on
+	input             sample_rate,    // 0 - 48 kHz, 1 - 96 kHz
+	input             mute,
+	input       [4:0] att,
+	input       [1:0] mix,
+	input      [15:0] din_l,
+	input      [15:0] din_r,
+	output reg [15:0] out_l = 0,
+	output reg [15:0] out_r = 0
+);
+
+reg  [6:0] t = 0;
+reg        ch = 0, run = 0;
+reg        sr = 0, mu = 1;
+reg  [4:0] at = 0;
+reg  [1:0] mx = 0;
+wire       last = (t == 7'd97);
+always @(posedge clk) begin
+	if(ce) begin
+		{run, ch, t} <= {1'b1, 1'b0, 7'd0};
+		{sr, mu, at, mx} <= {sample_rate, mute, att, mix};
+	end
+	else if(run) begin
+		t <= last ? 7'd0 : t + 1'd1;
+		if(last) {run, ch} <= {~ch, 1'b1};
+	end
+end
+
+// the input's change e, bit t-12 in clock t; what the last sample was stands in a ring of 32 bits
+(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [31:0] dp = 0;
+(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [10:0] ed = 0;
+reg        dn_s = 0, dp_s = 0, bw = 0;
+wire       pass1 = run && (t < 7'd40);
+wire       e_on  = pass1 && (t >= 7'd12);
+wire       e_in  = e_on && (t < 7'd28);
+wire [3:0] j     = t[3:0] - 4'd12;
+wire       dn    = e_in ? (ch ? din_r[j] : din_l[j]) : dn_s;
+wire       dl    = e_in ? dp[0] : dp_s;
+wire       e     = e_on && (dn ^ dl ^ bw);
+always @(posedge clk) if(run) begin
+	if(e_in) {dp, dn_s, dp_s} <= {dn, dp[31:1], dn, dp[0]};
+	bw <= e_on && ((~dn & (dl | bw)) | (dl & bw));
+	ed <= pass1 ? {ed[9:0], e} : 11'd0;
+end
+
+// y, the present channel's in p, the other's in q
+(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [39:0] p = 0, q = 0;
+reg               y_s = 0, ov = 0, s39 = 0;
+reg signed  [1:0] c1 = 0;
+wire              ys  = (t >= 7'd30) ? y_s : sr ? p[10] : p[9];
+wire signed [3:0] s1  = $signed({1'b0, ed[10]}) - $signed({1'b0, sr ? e : ed[0]}) + $signed({1'b0, p[0]}) - $signed({1'b0, ys}) + c1;
+wire              turn = run && (t >= 7'd40) && (t < 7'd80);
+wire              f   = ov ? ((t >= 7'd78) ? s39 : ~s39) : p[0];
+always @(posedge clk) if(run) begin
+	if(t == 0) y_s <= p[39];
+	if(pass1) begin
+		p  <= {s1[0], p[39:1]};
+		c1 <= s1[2:1];
+		{ov, s39} <= {s1[0] ^ p[39], s1[0]};       // (the last clock's stays)
+	end
+	else c1 <= 0;
+	if(turn) begin
+		p <= {q[0], p[39:1]};
+		q <= {f,    q[39:1]};
+	end
+end
+
+// the sample's bits, those of the other side's last sample, the mix
+(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [47:0] sp = 0;
+(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [31:0] w = 0;
+reg         [2:0] st = 0;
+reg         [1:0] ot = 0;
+reg signed  [1:0] c2 = 0;
+reg               wa = 0;
+wire              s_in = run && (t >= 7'd63) && (t < 7'd79);
+wire              m    = s_in ? (f & ~mu) : st[0];
+wire              o    = s_in ? (ch ? sp[0] : sp[32]) : ot[0];
+wire              r_on = run && (t >= 7'd66);
+wire              ma   = (mx == 2'd3) ? st[1] : st[2];
+wire              mb   = (mx == 2'd1) ? m : (mx == 2'd2) & st[0];
+wire              mc   = (mx == 2'd1) ? o : (mx == 2'd2) ? ot[0] : (mx == 2'd3) & ot[1];
+wire signed [3:0] s2   = $signed({1'b0, ma}) - $signed({1'b0, mb}) + $signed({1'b0, mc}) + c2;
+wire        [3:0] b    = t[3:0] - 4'd2;             // the result's bit t-66, modulo 16
+wire              we   = r_on && (wa ^ (b == at[3:0]));
+always @(posedge clk) if(run) begin
+	if(s_in) sp <= {m, sp[47:1]};
+	st <= {st[1:0], m};
+	ot <= {ot[0], o};
+	c2 <= r_on ? s2[2:1] : 2'd0;
+	wa <= we;
+	if(we) w <= {s2[0], w[31:1]};
+end
+
+reg done = 0;
+always @(posedge clk) begin
+	done <= run && ch && last;
+	if(done) {out_r, out_l} <= at[4] ? 32'd0 : w;
 end
 
 endmodule

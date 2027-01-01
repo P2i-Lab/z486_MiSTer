@@ -18,41 +18,43 @@ localparam SECTOR_SIZE  = 2352*8/32;
 localparam BUFFER_WIDTH = $clog2(2 * SECTOR_SIZE);
 localparam BUFFER_SIZE  = 2**BUFFER_WIDTH;
 
-reg         clk_44100;
-reg  [31:0] clk_44100_cnt;
-wire [31:0] clk_44100_cnt_next = clk_44100_cnt + 88200;
-wire [15:0] audio_l_clk_audio, audio_r_clk_audio;
+reg         clk_44100 = 0;
+reg  [15:0] audio_l;          // (CLK)
+reg  [15:0] audio_r;
 
-cdc_vector_handshake_continuous #(
-    .DATA_WIDTH(16*2)
-) audio_cdc (
-    .clk_in(CLK),
-    .clk_out(CLK_AUDIO),
-    .data_in({audio_l, audio_r}),
-    .data_out({audio_l_clk_audio, audio_r_clk_audio})
-);
+// P2i Lab (cddacc, space only, 2026-12-31): 88,200 Hz from the audio clock with the smallest whole numbers (147 / 40,960 at 24.576 MHz) and one
+// adder; the register is the former sum less the modulus, so its sign is the comparison. The samples cross without a handshake: they change at
+// the falling edge of clk_44100 and are taken at its rising edge, 11 us later.
+function integer gcd(input integer x, input integer y);
+	integer p, q, r;
+	begin
+		p = x; q = y;
+		while (q != 0) begin r = p % q; p = q; q = r; end
+		gcd = p;
+	end
+endfunction
+localparam integer CD_G   = gcd(88200, CLK_AUDIO_RATE);
+localparam integer CD_INC = 88200 / CD_G;
+localparam integer CD_MOD = CLK_AUDIO_RATE / CD_G;
+localparam integer CD_W   = $clog2(CD_MOD) + 1;
+reg [CD_W-1:0] cd_w = -CD_MOD;
 
 always @(posedge CLK_AUDIO) begin
 	reg old_clk;
 
-	clk_44100_cnt <= clk_44100_cnt_next;
-	if (clk_44100_cnt_next >= CLK_AUDIO_RATE) begin
-		clk_44100 <= ~clk_44100;
-		clk_44100_cnt <= clk_44100_cnt_next - CLK_AUDIO_RATE;
-	end
+	cd_w <= cd_w + CD_INC[CD_W-1:0] - (cd_w[CD_W-1] ? {CD_W{1'b0}} : CD_MOD[CD_W-1:0]);
+	if (~cd_w[CD_W-1]) clk_44100 <= ~clk_44100;
 
 	AUDIO_CE <= 0;
 	old_clk <= clk_44100;
 	if(~old_clk & clk_44100) begin
 		AUDIO_CE <= 1;
-		AUDIO_L <= $signed(audio_l_clk_audio) >>> ~VOLUME_L;
-		AUDIO_R <= $signed(audio_r_clk_audio) >>> ~VOLUME_R;
+		AUDIO_L <= $signed(audio_l) >>> ~VOLUME_L;
+		AUDIO_R <= $signed(audio_r) >>> ~VOLUME_R;
 	end
 end
 
 reg        wr_req;
-reg [15:0] audio_l;
-reg [15:0] audio_r;
 
 reg [BUFFER_WIDTH-1:0] read_addr, write_addr;
 reg   [BUFFER_WIDTH:0] filled_cnt = 0;

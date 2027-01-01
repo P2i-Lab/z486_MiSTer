@@ -58,25 +58,21 @@ module sys_umul
 	output reg [NB_MUL1+NB_MUL2-1:0] result
 );
 
-reg run;
-assign busy = run;
+// P2i Lab (umuldsp, space only, 2026-12-31): one product in a DSP block instead of shift and add: the result stands in the second clock of busy
+// (sys_umuldiv loads its divider all along the busy time, so the last of these clocks must already show it).
+reg [1:0] run = 0;
+assign busy = |run;
 
+reg [NB_MUL1-1:0] a;
+reg [NB_MUL2-1:0] b;
+(* multstyle = "dsp" *) wire [NB_MUL1+NB_MUL2-1:0] prod = a * b;
 always @(posedge clk) begin
-	reg [NB_MUL1+NB_MUL2-1:0] add;
-	reg [NB_MUL2-1:0] map;
-
+	run <= {run[0], start};
 	if (start) begin
-		run    <= 1;
-		result <= 0;
-		add    <= mul1;
-		map    <= mul2;
+		a <= mul1;
+		b <= mul2;
 	end
-	else if (run) begin
-		if(!map)   run <= 0;
-		if(map[0]) result <= result + add;
-		add <= add << 1;
-		map <= map >> 1;
-	end
+	result <= prod;
 end
 
 endmodule

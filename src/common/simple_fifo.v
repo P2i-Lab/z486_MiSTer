@@ -41,7 +41,7 @@ module simple_fifo
     output                      empty,
     output reg                  full,
     output      [width-1:0]     q,
-    output reg  [widthu-1:0]    usedw
+    output      [widthu-1:0]    usedw
 );
 
 
@@ -76,12 +76,7 @@ always @(posedge clk) begin
     else if(~(rdreq) && wrreq && ~(full) && usedw == (2**widthu)-1) full <= 1'b1;
 end
 
-always @(posedge clk) begin
-    if(rst_n == 1'b0)                       usedw <= 0;
-    else if(sclr)                           usedw <= 0;
-    else if(rdreq && ~(wrreq) && ~(empty))  usedw <= usedw - { {widthu-1{1'b0}}, 1'b1 };
-    else if(~(rdreq) && wrreq && ~(full))   usedw <= usedw + { {widthu-1{1'b0}}, 1'b1 };
-    else if(rdreq && wrreq && empty)        usedw <= { {widthu-1{1'b0}}, 1'b1 };
-end
+// P2i Lab (fifou, space only, 2026-12-31): the difference of the two places, not a counter of its own (0 when full, as before)
+assign usedw = wr_index - rd_index;
 
 endmodule

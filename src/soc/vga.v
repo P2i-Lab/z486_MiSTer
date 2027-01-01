@@ -702,30 +702,22 @@ wire vga_rst_n = vga_rst_n_reg;
 reg [27:0] clk_rate;
 always @(posedge clk_vga) clk_rate <= clock_rate_vga;
 
-reg ce_video;
+// P2i Lab (acc1, space only, 2026-12-31): one adder: the register is the former sum less the rate, before the correction, so its sign is the
+// comparison: the same pulses in the same clocks.
 reg [27:0] pixclk;
-reg [27:0] ce_video_sum;
+reg [27:0] ce_video_w = 28'h8000000;
+wire       ce_video = ~ce_video_w[27];
+reg [27:0] rate_vga;          // (a constant)
 always @(posedge clk_vga) begin
-	if(~vga_rst_n) begin
-		ce_video_sum <= 28'd0;
-		ce_video <= 1'b0;
-	end
-	else begin
-		ce_video <= 1'b0;
-		if(ce_video_sum + pixclk >= clk_rate) begin
-			ce_video_sum <= ce_video_sum + pixclk - clk_rate;
-			ce_video <= 1'b1;
-		end
-		else begin
-			ce_video_sum <= ce_video_sum + pixclk;
-		end
-	end
+	rate_vga <= -clock_rate_vga;
+	if(~vga_rst_n) ce_video_w <= -clock_rate_vga;
+	else           ce_video_w <= ce_video_w + pixclk + (ce_video_w[27] ? 28'd0 : rate_vga);
 end
 
 wire [4:0] clock_select = {crtc_reg31[7:6],crtc_reg34[1],general_clock_select};
 reg [27:0] pixclk_orig;
-reg [31:0] pixcnt;
-reg [31:0] pix60;
+reg [20:0] pixcnt;            // (pix60s: pixels of a frame, stops at its end: 60 times that is above every clock)
+reg [26:0] pix60;
 reg        old_sync;
 always @(posedge clk_vga) begin
 	case(clock_select[3:0])
@@ -739,21 +731,21 @@ end
 always @(posedge clk_vga) begin
 	if(~vga_rst_n || ~vga_f60) begin
 		pixclk <= (clk_rate<pixclk_orig) ? clk_rate : pixclk_orig;
-		pixcnt <= 32'd0;
-		pix60 <= 32'd0;
+		pixcnt <= 21'd0;
+		pix60 <= 27'd0;
 		old_sync <= 1'b0;
 	end
 	else if(ce_video) begin
 		old_sync <= vga_vert_sync;
-		pixcnt <= pixcnt + 32'd1;
+		if(~&pixcnt) pixcnt <= pixcnt + 21'd1;
 		if(~old_sync & vga_vert_sync) begin
-			pix60 <= {pixcnt[26:0],5'd0}+{pixcnt[27:0],4'd0}+{pixcnt[28:0],3'd0}+{pixcnt[29:0],2'd0};
-			pixcnt <= 32'd0;
+			pix60 <= {pixcnt,6'd0} - {4'd0,pixcnt,2'd0};
+			pixcnt <= 21'd0;
 		end
 		
-		if(pix60<32'd15000000) pixclk <= 28'd15000000;
+		if(pix60<27'd15000000) pixclk <= 28'd15000000;
 		else if(pix60>clk_rate) pixclk <= clk_rate;
-		else pixclk <= pix60[27:0];
+		else pixclk <= {1'b0,pix60};
 	end
 end
 

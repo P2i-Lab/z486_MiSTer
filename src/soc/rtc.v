@@ -58,29 +58,21 @@ module rtc #(
 reg [27:0] clk_rate;
 always @(posedge clk) clk_rate <= clock_rate;
 
-reg ce_8192hz;
-reg [27:0] ce_8192hz_sum = 0;   // module scope: a block-local `automatic` accumulator
-                                // re-initializes to 0 every clock (Verilator, and per SV
-                                // semantics) so ce_8192hz never fired and the RTC froze.
-wire [28:0] ce_8192hz_next = {1'b0, ce_8192hz_sum} + 29'd8192;
-// Race-free 8192 Hz clock enable using non-blocking updates.
+// P2i Lab (acc1, space only, 2026-12-31): one adder: the register is the former sum less the rate, before the correction, so its sign is the
+// comparison: the same pulses in the same clocks.
+reg  [27:0] ce_8192hz_w = 28'h8000000;
+wire        ce_8192hz = ~ce_8192hz_w[27];
+reg  [27:0] rate_8192;        // (a constant)
 always @(posedge clk) begin
-	if (rst_n == 1'b0) begin
-		ce_8192hz     <= 1'b0;
-		ce_8192hz_sum <= 28'd0;
-	end else if (ce_8192hz_next >= {1'b0, clk_rate}) begin
-		ce_8192hz_sum <= ce_8192hz_next[27:0] - clk_rate;
-		ce_8192hz     <= 1'b1;
-	end else begin
-		ce_8192hz_sum <= ce_8192hz_next[27:0];
-		ce_8192hz     <= 1'b0;
-	end
+	rate_8192 <= 28'd8192 - clock_rate;
+	if (rst_n == 1'b0) ce_8192hz_w <= -clock_rate;
+	else               ce_8192hz_w <= ce_8192hz_w + (ce_8192hz_w[27] ? 28'd8192 : rate_8192);
 end
 
 //------------------------------------------------------------------------------
 
 wire rtc_clock_running = ~(crb_freeze || divider[2:1] == 2'b11);
-wire rtc_update_in_progress = rtc_clock_running && second_major <= 13'd1;
+wire rtc_update_in_progress = rtc_clock_running && (second_major <= 13'd1 || sq_run);
 wire rtc_second_update = rtc_clock_running && ce_8192hz && second_major == 13'd0;
 
 // HPS-written CMOS values the synthesized registers below are corrected
@@ -114,9 +106,29 @@ always @* begin
 	default: begin configured_ext_mem = 16'hFFFF; configured_ext_mem_64k = 16'h0700; end
 	endcase
 end
-wire [15:0] configured_checksum =
-    mgmt_checksum + {8'd0, configured_ext_mem[7:0]} + {8'd0, configured_ext_mem[15:8]}
-                  - {8'd0, mgmt_ext_mem_lsb} - {8'd0, mgmt_ext_mem_msb};
+// P2i Lab (rtcram, space only, 2026-12-31): the sum is made one term a clock, all the time; it follows a change after sixteen clocks at most
+reg   [2:0] ck_n = 0;
+reg   [7:0] ck_d;             // the term
+reg         ck_m;             //   to be subtracted
+reg  [15:0] ck_acc = 0;
+reg  [15:0] configured_checksum_with_equipment = 0;
+always @(posedge clk) begin
+	ck_n <= ck_n + 3'd1;
+	case (ck_n)
+		3'd0:    begin ck_d <= configured_ext_mem[7:0];         ck_m <= 1'b0; end
+		3'd1:    begin ck_d <= configured_ext_mem[15:8];        ck_m <= 1'b0; end
+		3'd2:    begin ck_d <= mgmt_ext_mem_lsb;                ck_m <= 1'b1; end
+		3'd3:    begin ck_d <= mgmt_ext_mem_msb;                ck_m <= 1'b1; end
+		3'd4:    begin ck_d <= {5'd0, 1'b1, fpu_present, 1'b0}; ck_m <= 1'b0; end
+		3'd5:    begin ck_d <= {5'd0, mgmt_equipment[2:1], 1'b0}; ck_m <= 1'b1; end
+		default: begin ck_d <= 8'd0;                            ck_m <= 1'b0; end
+	endcase
+	if (ck_n == 3'd0) begin
+		ck_acc <= mgmt_checksum;
+		configured_checksum_with_equipment <= ck_acc;
+	end else
+		ck_acc <= ck_acc + {8'd0 ^ {8{ck_m}}, ck_d ^ {8{ck_m}}} + {15'd0, ck_m};
+end
 // The integrated 8042 always exposes a PS/2 pointing-device port. BIOS INT
 // 11h copies CMOS equipment bit 2 into the BDA, and DOS mouse drivers check
 // that bit before calling the INT 15h/C2 services. Keep both synthesized
@@ -126,8 +138,6 @@ wire [15:0] configured_checksum =
 wire fpu_present = FPU_PRESENT && !fpu_off;
 wire [7:0] configured_equipment =
     {mgmt_equipment[7:3], 1'b1, fpu_present, mgmt_equipment[0]};
-wire [15:0] configured_checksum_with_equipment = configured_checksum +
-    {13'd0, 1'b1, fpu_present, 1'b0} - {13'd0, mgmt_equipment[2:1], 1'b0};
 
 reg io_read_last;
 always @(posedge clk) begin if(rst_n == 1'b0) io_read_last <= 1'b0; else if(io_read_last) io_read_last <= 1'b0; else io_read_last <= io_read; end 
@@ -137,16 +147,6 @@ wire io_read_valid = io_read && io_read_last == 1'b0;
 
 wire [7:0] io_readdata_next =
     (io_address == 1'b0)   ? 8'hFF :
-    (ram_address == 7'h00) ? rtc_second :
-    (ram_address == 7'h01) ? alarm_second :
-    (ram_address == 7'h02) ? rtc_minute :
-    (ram_address == 7'h03) ? alarm_minute :
-    (ram_address == 7'h04) ? rtc_hour :
-    (ram_address == 7'h05) ? alarm_hour :
-    (ram_address == 7'h06) ? rtc_dayofweek :
-    (ram_address == 7'h07) ? rtc_dayofmonth :
-    (ram_address == 7'h08) ? rtc_month :
-    (ram_address == 7'h09) ? rtc_year :
     (ram_address == 7'h0A) ? { rtc_update_in_progress, divider, periodic_rate } :
     (ram_address == 7'h0B) ? { crb_freeze, crb_int_periodic_ena, crb_int_alarm_ena, crb_int_update_ena,
                                1'b0, crb_binarymode, crb_24hour, crb_daylightsaving } :
@@ -154,8 +154,6 @@ wire [7:0] io_readdata_next =
     (ram_address == 7'h0D) ? 8'h80 :
     (ram_address == 7'h38) ? {2'b00, bootcfg[5:4], 4'h1} :
     (ram_address == 7'h3D) ? {2'b00, bootcfg[3:2], 2'b00, bootcfg[1:0]} :
-    (ram_address == 7'h32) ? rtc_century :
-    (ram_address == 7'h37) ? rtc_century :
     (ram_address == 7'h14) ? configured_equipment :
     (ram_address == 7'h17) ? configured_ext_mem[7:0] :
     (ram_address == 7'h18) ? configured_ext_mem[15:8] :
@@ -202,224 +200,104 @@ reg update_interrupt;
 always @(posedge clk) begin
     if(rst_n == 1'b0)                                                       update_interrupt <= 1'b0;
     else if(io_read_valid && io_address == 1'b1 && ram_address == 7'h0C)    update_interrupt <= 1'b0;
-    else if(rtc_second_update)                                              update_interrupt <= 1'b1;
+    else if(sq_end)                                                         update_interrupt <= 1'b1;
 end
 
 //------------------------------------------------------------------------------
 
-wire max_second = 
-    (crb_binarymode && rtc_second >= 8'd59) ||
-    (~(crb_binarymode) && (rtc_second[7:4] >= 4'd6 || (rtc_second[7:4] == 4'd5 && rtc_second[3:0] >= 4'd9)));
+// P2i Lab (rtcram, space only, 2026-12-31): the seconds ... century and the alarm times are kept in the CMOS memory (they were registers beside
+// it, each with its own adder and limits). At the end of a second this sequence reads and counts them on, one after the other, through the
+// memory's second port: 15 steps of two clocks. Until it is through the update-in-progress bit stays set, as in the real chip; the update and
+// alarm flags come behind it.
+//   step   0      1     2     3     4       5        6       7        8     9        10    11    12     13    14
+//   place  month  year  week  day   second  alarm s  minute  alarm m  hour  alarm h  week  day   month  year  century
+reg  [3:0] sq = 4'd0;
+reg        sq_run = 1'b0;
+reg        sq_ph = 1'b0;     // 0: the place is at the memory, 1: its byte stands at the output, the new one is written
+reg        sq_cy;            // the field in front rolled over
+reg        sq_hit;           // the alarm times so far
+reg  [7:0] sq_t;             // the time behind the last count
+reg        sq_feb, sq_30, sq_nolim, sq_leap, sq_apr, sq_oct, sq_sun, sq_dst3, sq_dst1;
+wire [7:0] sq_v;             // the memory's output
+wire       sq_stop = !rtc_clock_running || mgmt_write;       // a program or the ARM sets the clock
+wire       sq_end  = sq_run && sq_ph && sq == 4'd14 && !sq_stop;
 
-wire [7:0] next_second =
-    (max_second)?                                       8'd0 :
-    (~(crb_binarymode) && rtc_second[3:0] >= 4'd9)?     { rtc_second[7:4] + 4'd1, 4'd0 } :
-                                                        rtc_second + 8'd1;
+reg  [6:0] sq_a;
+always @(*) case (sq)
+	4'd0, 4'd12: sq_a = 7'h08;
+	4'd1, 4'd13: sq_a = 7'h09;
+	4'd2, 4'd10: sq_a = 7'h06;
+	4'd3, 4'd11: sq_a = 7'h07;
+	4'd4:        sq_a = 7'h00;
+	4'd5:        sq_a = 7'h01;
+	4'd6:        sq_a = 7'h02;
+	4'd7:        sq_a = 7'h03;
+	4'd8:        sq_a = 7'h04;
+	4'd9:        sq_a = 7'h05;
+	default:     sq_a = 7'h32;
+endcase
 
-wire max_minute = 
-    (crb_binarymode && rtc_minute >= 8'd59) ||
-    (~(crb_binarymode) && (rtc_minute[7:4] >= 4'd6 || (rtc_minute[7:4] == 4'd5 && rtc_minute[3:0] >= 4'd9)));
+wire sq_bin  = crb_binarymode;
+wire sq_h12  = (sq == 4'd8) && !crb_24hour;
+reg  [7:0] sq_lim;           // the field's last value
+always @(*) case (sq)
+	4'd4, 4'd6:   sq_lim = sq_bin ? 8'd59 : 8'h59;
+	4'd8:         sq_lim = crb_24hour ? (sq_bin ? 8'd23 : 8'h23) : (sq_bin ? 8'h8C : 8'h92);
+	4'd10:        sq_lim = 8'd7;
+	4'd11:        sq_lim = sq_feb ? (sq_bin ? {7'd14, sq_leap} : {7'h14, sq_leap}) : sq_30 ? (sq_bin ? 8'd30 : 8'h30) : (sq_bin ? 8'd31 : 8'h31);
+	4'd12:        sq_lim = sq_bin ? 8'd12 : 8'h12;
+	default:      sq_lim = sq_bin ? 8'd99 : 8'h99;
+endcase
+wire       sq_max  = sq_v >= sq_lim && !(sq == 4'd11 && sq_nolim);
+wire       sq_one  = sq == 4'd10 || sq == 4'd11 || sq == 4'd12 || sq_h12;                        // begins with 1
+wire       sq_pm   = sq_h12 && (sq_bin ? sq_v[6:0] >= 7'd12 : (sq_v[6:4] == 3'd1 && sq_v[3:0] >= 4'd2));
+wire       sq_ten  = !sq_bin && sq_v[3:0] >= 4'd9 && !(sq_h12 && sq_v[6:4] != 3'd0);
+wire [7:0] sq_inc  = sq_ten ? {sq_v[7:4] + 4'd1, 4'd0} : sq_v + 8'd1;
+wire       sq_h1   = sq == 4'd8 && sq_v == 8'd1;
+wire [7:0] sq_new  = (sq_h1 && sq_dst3) ? 8'd3 : (sq_h1 && sq_dst1) ? 8'd1 : sq_max ? {7'd0, sq_one} : sq_pm ? 8'h81 : sq_inc;
+wire       sq_cnt  = sq == 4'd4 || sq == 4'd6 || sq == 4'd8 || sq >= 4'd10;                      // a step that counts
+wire       sq_wr   = sq_run && sq_ph && sq_cnt && sq_cy && !sq_stop;
 
-wire [7:0] next_minute =
-    (max_minute)?                                       8'd0 :
-    (~(crb_binarymode) && rtc_minute[3:0] >= 4'd9)?     { rtc_minute[7:4] + 4'd1, 4'd0 } :
-                                                        rtc_minute + 8'd1;
-
-wire dst_april   = crb_daylightsaving && rtc_dayofweek == 8'd1 && rtc_month == 8'd4 &&
-    ((crb_binarymode && rtc_dayofmonth >= 8'd24) || (~(crb_binarymode) && rtc_dayofmonth[7:4] >= 4'd2 && rtc_dayofmonth[3:0] >= 4'd4)) &&
-    rtc_hour == 8'd1;
-
-wire dst_october = crb_daylightsaving && rtc_dayofweek == 8'd1 &&
-    ((crb_binarymode && rtc_month == 8'd10) || (~(crb_binarymode) && rtc_month[7:4] == 4'd1 && rtc_month[3:0] == 4'd0)) &&
-    ((crb_binarymode && rtc_dayofmonth >= 8'd25) || (~(crb_binarymode) && rtc_dayofmonth[7:4] >= 4'd2 && rtc_dayofmonth[3:0] >= 4'd5)) &&
-    rtc_hour == 8'd1;
-    
-wire max_hour =
-    (~(crb_24hour) && crb_binarymode    && rtc_hour[7] && rtc_hour[6:0] >= 7'd12) ||
-    (crb_24hour    && crb_binarymode    && rtc_hour >= 8'd23) ||
-    (~(crb_24hour) && ~(crb_binarymode) && rtc_hour[7] && (rtc_hour[6:4] >= 3'd2 || (rtc_hour[6:4] == 3'd1 && rtc_hour[3:0] >= 4'd2))) ||
-    (crb_24hour    && ~(crb_binarymode) && (rtc_hour[7:4] >= 4'd3 || (rtc_hour[7:4] == 4'd2 && rtc_hour[3:0] >= 4'd3)));
-
-wire [7:0] next_hour =
-    (dst_april)?                                                                                8'd3 :
-    (dst_october)?                                                                              8'd1 :
-    (~(crb_24hour) && max_hour)?                                                                8'd1 :
-    (crb_24hour    && max_hour)?                                                                8'd0 :
-    (~(crb_24hour) && crb_binarymode    && rtc_hour[6:0] >= 7'd12)?                             8'h81 :
-    (~(crb_24hour) && ~(crb_binarymode) && rtc_hour[6:4] == 3'd1 && rtc_hour[3:0] >= 4'd2)?     8'h81 :
-    (~(crb_24hour) && ~(crb_binarymode) && rtc_hour[6:4] == 3'd0 && rtc_hour[3:0] >= 4'd9)?     { rtc_hour[7], 3'b1, 4'd0 }  :
-    (crb_24hour    && ~(crb_binarymode) && rtc_hour[3:0] >= 4'd9)?                              { rtc_hour[7:4] + 4'd1, 4'd0 } :
-                                                                                                rtc_hour + 8'd1;
-
-wire max_dayofweek = rtc_dayofweek >= 8'd7;
-
-wire [7:0] next_dayofweek =
-    (max_dayofweek)?    8'd1 :
-                        rtc_dayofweek + 8'd1;
-
-//simplified leap year condition
-wire leap_year =
-    (crb_binarymode    && rtc_year[1:0] == 2'b00) ||
-    (~(crb_binarymode) && ((rtc_year[1:0] == 2'b00 && rtc_year[4] == 1'b0) || (rtc_year[1:0] == 2'b10 && rtc_year[4] == 1'b1)));
-
-wire max_dayofmonth = 
-    (crb_binarymode && (
-        (rtc_month <= 8'd1  && rtc_dayofmonth >= 8'd31) ||
-        (rtc_month == 8'd2  && ((~(leap_year) && rtc_dayofmonth >= 8'd28) || (leap_year && rtc_dayofmonth >= 8'd29))) ||
-        (rtc_month == 8'd3  && rtc_dayofmonth >= 8'd31) ||
-        (rtc_month == 8'd4  && rtc_dayofmonth >= 8'd30) ||
-        (rtc_month == 8'd5  && rtc_dayofmonth >= 8'd31) ||
-        (rtc_month == 8'd6  && rtc_dayofmonth >= 8'd30) ||
-        (rtc_month == 8'd7  && rtc_dayofmonth >= 8'd31) ||
-        (rtc_month == 8'd8  && rtc_dayofmonth >= 8'd31) ||
-        (rtc_month == 8'd9  && rtc_dayofmonth >= 8'd30) ||
-        (rtc_month == 8'd10 && rtc_dayofmonth >= 8'd31) ||
-        (rtc_month == 8'd11 && rtc_dayofmonth >= 8'd30) ||
-        (rtc_month >= 8'd12 && rtc_dayofmonth >= 8'd31))
-    ) ||
-    (~(crb_binarymode) && (
-        (rtc_month <= 8'h01 && (rtc_dayofmonth[7:4] >= 4'd4 || (rtc_dayofmonth[7:4] == 4'd3 && rtc_dayofmonth[3:0] >= 4'd1))) ||
-        (rtc_month == 8'h02 && ((~(leap_year) && (rtc_dayofmonth[7:4] >= 4'd3 || (rtc_dayofmonth[7:4] == 4'd2 && rtc_dayofmonth[3:0] >= 4'd8))) ||
-                               (leap_year    && (rtc_dayofmonth[7:4] >= 4'd3 || (rtc_dayofmonth[7:4] == 4'd2 && rtc_dayofmonth[3:0] >= 4'd9))))) ||
-        (rtc_month == 8'h03 && (rtc_dayofmonth[7:4] >= 4'd4 || (rtc_dayofmonth[7:4] == 4'd3 && rtc_dayofmonth[3:0] >= 4'd1))) ||
-        (rtc_month == 8'h04 && (rtc_dayofmonth[7:4] >= 4'd4 || (rtc_dayofmonth[7:4] == 4'd3))) ||
-        (rtc_month == 8'h05 && (rtc_dayofmonth[7:4] >= 4'd4 || (rtc_dayofmonth[7:4] == 4'd3 && rtc_dayofmonth[3:0] >= 4'd1))) ||
-        (rtc_month == 8'h06 && (rtc_dayofmonth[7:4] >= 4'd4 || (rtc_dayofmonth[7:4] == 4'd3))) ||
-        (rtc_month == 8'h07 && (rtc_dayofmonth[7:4] >= 4'd4 || (rtc_dayofmonth[7:4] == 4'd3 && rtc_dayofmonth[3:0] >= 4'd1))) ||
-        (rtc_month == 8'h08 && (rtc_dayofmonth[7:4] >= 4'd4 || (rtc_dayofmonth[7:4] == 4'd3 && rtc_dayofmonth[3:0] >= 4'd1))) ||
-        (rtc_month == 8'h09 && (rtc_dayofmonth[7:4] >= 4'd4 || (rtc_dayofmonth[7:4] == 4'd3))) ||
-        (rtc_month == 8'h10 && (rtc_dayofmonth[7:4] >= 4'd4 || (rtc_dayofmonth[7:4] == 4'd3 && rtc_dayofmonth[3:0] >= 4'd1))) ||
-        (rtc_month == 8'h11 && (rtc_dayofmonth[7:4] >= 4'd4 || (rtc_dayofmonth[7:4] == 4'd3))) ||
-        (rtc_month >= 8'h12 && (rtc_dayofmonth[7:4] >= 4'd4 || (rtc_dayofmonth[7:4] == 4'd3 && rtc_dayofmonth[3:0] >= 4'd1))))
-    );
-
-wire [7:0] next_dayofmonth =
-    (max_dayofmonth)?                                       8'd1 :
-    (~(crb_binarymode) && rtc_dayofmonth[3:0] >= 4'd9)?     { rtc_dayofmonth[7:4] + 4'd1, 4'd0 } :
-                                                            rtc_dayofmonth + 8'd1;
-
-wire max_month =
-    (crb_binarymode && rtc_month >= 8'd12) || (~(crb_binarymode) && (rtc_month[7:4] >= 4'd2 || (rtc_month[7:4] == 4'd1 && rtc_month[3:0] >= 4'd2)));
-
-wire [7:0] next_month =
-    (max_month)?                                    8'd1 :
-    (~(crb_binarymode) && rtc_month[3:0] >= 4'd9)?  { rtc_month[7:4] + 4'd1, 4'd0 } :
-                                                    rtc_month + 8'd1;
-    
-wire max_year =
-    (crb_binarymode && rtc_year >= 8'd99) || (~(crb_binarymode) && (rtc_year[7:4] >= 4'd10 || (rtc_year[7:4] == 4'd9 && rtc_year[3:0] >= 4'd9)));
-
-wire [7:0] next_year =
-    (max_year)?                                     8'd0 :
-    (~(crb_binarymode) && rtc_year[3:0] >= 4'd9)?   { rtc_year[7:4] + 4'd1, 4'd0 } :
-                                                    rtc_year + 8'd1;
-
-wire max_century =
-    (crb_binarymode && rtc_century >= 8'd99) || (~(crb_binarymode) && (rtc_century[7:4] >= 4'd10 || (rtc_century[7:4] == 4'd9 && rtc_century[3:0] >= 4'd9)));
-
-wire [7:0] next_century =
-    (max_century)?                                      8'd0 :
-    (~(crb_binarymode) && rtc_century[3:0] >= 4'd9)?    { rtc_century[7:4] + 4'd1, 4'd0 } :
-                                                        rtc_century + 8'd1;
-    
-//------------------------------------------------------------------------------
-
-wire rtc_minute_update = rtc_second_update && max_second;
-wire rtc_hour_update   = rtc_minute_update && max_minute;
-wire rtc_day_update    = rtc_hour_update   && max_hour;
-wire rtc_month_update  = rtc_day_update    && max_dayofmonth;
-wire rtc_year_update   = rtc_month_update  && max_month;
-wire rtc_century_update= rtc_year_update   && max_year;
-
-//------------------------------------------------------------------------------
-
-reg [7:0] rtc_second;
 always @(posedge clk) begin
-    if(mgmt_write && mgmt_address == 8'h00)                             rtc_second <= mgmt_writedata[7:0];
-    else if(io_write && io_address == 1'b1 && ram_address == 7'h00)     rtc_second <= io_writedata;
-    else if(rtc_second_update)                                          rtc_second <= next_second; 
+	if (rst_n == 1'b0 || sq_stop) sq_run <= 1'b0;
+	else if (rtc_second_update)   sq_run <= 1'b1;
+	else if (sq_end)              sq_run <= 1'b0;
+	if (!sq_run) begin
+		sq     <= 4'd0;
+		sq_ph  <= 1'b0;
+		sq_cy  <= 1'b1;
+		sq_hit <= 1'b1;
+	end else begin
+		sq_ph <= !sq_ph;
+		if (sq_ph) begin
+			sq <= sq + 4'd1;
+			if (sq_cnt && sq != 4'd10) begin
+				sq_cy <= sq_cy && sq_max;
+				sq_t  <= sq_cy ? sq_new : sq_v;
+			end
+			if (sq == 4'd5 || sq == 4'd7 || sq == 4'd9) sq_hit <= sq_hit && (sq_v[7:6] == 2'b11 || sq_v == sq_t);
+			if (sq == 4'd0) begin
+				sq_feb   <= sq_v == 8'h02;
+				sq_30    <= sq_v == 8'h04 || sq_v == 8'h06 || sq_v == 8'h09 || sq_v == (sq_bin ? 8'd11 : 8'h11);
+				sq_nolim <= !sq_bin && sq_v[7:4] == 4'd0 && sq_v[3:0] >= 4'd10;               // (no month)
+				sq_apr   <= sq_v == 8'h04;
+				sq_oct   <= sq_v == (sq_bin ? 8'd10 : 8'h10);
+			end
+			if (sq == 4'd1) sq_leap <= sq_v[1:0] == {!sq_bin && sq_v[4], 1'b0};              // simplified leap year condition
+			if (sq == 4'd2) sq_sun  <= sq_v == 8'd1;
+			if (sq == 4'd3) begin
+				sq_dst3 <= crb_daylightsaving && sq_sun && sq_apr && (sq_bin ? sq_v >= 8'd24 : (sq_v[7:4] >= 4'd2 && sq_v[3:0] >= 4'd4));
+				sq_dst1 <= crb_daylightsaving && sq_sun && sq_oct && (sq_bin ? sq_v >= 8'd25 : (sq_v[7:4] >= 4'd2 && sq_v[3:0] >= 4'd5));
+			end
+		end
+	end
 end
-
-reg [7:0] rtc_minute;
-always @(posedge clk) begin
-    if(mgmt_write && mgmt_address == 8'h02)                             rtc_minute <= mgmt_writedata[7:0];
-    else if(io_write && io_address == 1'b1 && ram_address == 7'h02)     rtc_minute <= io_writedata;
-    else if(rtc_minute_update)                                          rtc_minute <= next_minute;
-end
-
-reg [7:0] rtc_hour;
-always @(posedge clk) begin
-    if(mgmt_write && mgmt_address == 8'h04)                             rtc_hour <= mgmt_writedata[7:0];
-    else if(io_write && io_address == 1'b1 && ram_address == 7'h04)     rtc_hour <= io_writedata;
-    else if(rtc_hour_update)                                            rtc_hour <= next_hour;
-end
-
-reg [7:0] rtc_dayofweek;
-always @(posedge clk) begin
-    if(mgmt_write && mgmt_address == 8'h06)                             rtc_dayofweek <= mgmt_writedata[7:0];
-    else if(io_write && io_address == 1'b1 && ram_address == 7'h06)     rtc_dayofweek <= io_writedata;
-    else if(rtc_day_update)                                             rtc_dayofweek <= next_dayofweek;
-end
-
-reg [7:0] rtc_dayofmonth;
-always @(posedge clk) begin
-    if(mgmt_write && mgmt_address == 8'h07)                             rtc_dayofmonth <= mgmt_writedata[7:0];
-    else if(io_write && io_address == 1'b1 && ram_address == 7'h07)     rtc_dayofmonth <= io_writedata;
-    else if(rtc_day_update)                                             rtc_dayofmonth <= next_dayofmonth;
-end
-
-reg [7:0] rtc_month;
-always @(posedge clk) begin
-    if(mgmt_write && mgmt_address == 8'h08)                             rtc_month <= mgmt_writedata[7:0];
-    else if(io_write && io_address == 1'b1 && ram_address == 7'h08)     rtc_month <= io_writedata;
-    else if(rtc_month_update)                                           rtc_month <= next_month;
-end
-
-reg [7:0] rtc_year;
-always @(posedge clk) begin
-    if(mgmt_write && mgmt_address == 8'h09)                             rtc_year <= mgmt_writedata[7:0];
-    else if(io_write && io_address == 1'b1 && ram_address == 7'h09)     rtc_year <= io_writedata;
-    else if(rtc_year_update)                                            rtc_year <= next_year;
-end
-
-reg [7:0] rtc_century;
-always @(posedge clk) begin
-    if(mgmt_write && mgmt_address == 8'h32)                             rtc_century <= mgmt_writedata[7:0];
-    else if(io_write && io_address == 1'b1 && ram_address == 7'h32)     rtc_century <= io_writedata;
-    else if(io_write && io_address == 1'b1 && ram_address == 7'h37)     rtc_century <= io_writedata;
-    else if(rtc_century_update)                                         rtc_century <= next_century;
-end
-
-//------------------------------------------------------------------------------
-
-reg [7:0] alarm_second;
-always @(posedge clk) begin
-    if(mgmt_write && mgmt_address == 8'h01)                             alarm_second <= mgmt_writedata[7:0];
-    else if(io_write && io_address == 1'b1 && ram_address == 7'h01)     alarm_second <= io_writedata;
-end
-
-reg [7:0] alarm_minute;
-always @(posedge clk) begin
-    if(mgmt_write && mgmt_address == 8'h03)                             alarm_minute <= mgmt_writedata[7:0];
-    else if(io_write && io_address == 1'b1 && ram_address == 7'h03)     alarm_minute <= io_writedata;
-end
-
-reg [7:0] alarm_hour;
-always @(posedge clk) begin
-    if(mgmt_write && mgmt_address == 8'h05)                             alarm_hour <= mgmt_writedata[7:0];
-    else if(io_write && io_address == 1'b1 && ram_address == 7'h05)     alarm_hour <= io_writedata;
-end
-
-wire alarm_interrupt_activate =
-    (alarm_second[7:6] == 2'b11 || (rtc_second_update && next_second == alarm_second)) &&
-    (alarm_minute[7:6] == 2'b11 || (rtc_minute_update && next_minute == alarm_minute) || (~(rtc_minute_update) && rtc_minute == alarm_minute)) &&
-    (alarm_hour[7:6] == 2'b11   || (rtc_hour_update && next_hour == alarm_hour)       || (~(rtc_hour_update)   && rtc_hour == alarm_hour));
 
 reg alarm_interrupt;
 always @(posedge clk) begin
     if(rst_n == 1'b0)                                                   alarm_interrupt <= 1'b0;
     else if(io_read_valid && io_address == 1'b1 && ram_address == 7'h0C)alarm_interrupt <= 1'b0;
-    else if(rtc_second_update && alarm_interrupt_activate)              alarm_interrupt <= 1'b1;
+    else if(sq_end && sq_hit)                                           alarm_interrupt <= 1'b1;
 end
 
 //------------------------------------------------------------------------------
@@ -527,19 +405,20 @@ end
 
 wire [7:0] ram_q;
 
-simple_ram #(
-    .width      (8),
-    .widthad    (7)
-)
-rtc_ram_inst(
-    .clk                (clk),
-    
-    .wraddress          ((mgmt_write && mgmt_address[7] == 1'b0)?   mgmt_address[6:0] : ram_address),
-    .wren               ((mgmt_write && mgmt_address[7] == 1'b0) || (io_write && io_address == 1'b1)),
-    .data               ((mgmt_write && mgmt_address[7] == 1'b0)?   mgmt_writedata[7:0] : io_writedata),
-    
-    .rdaddress          ((io_write && io_address == 1'b0)?  io_writedata[6:0] : ram_address),
-    .q                  (ram_q)
+// P2i Lab (rtcram): port a: the ARM and the program, port b: the counting sequence. The century is one byte, seen at 32h and 37h.
+wire       cm_arm = mgmt_write && mgmt_address[7] == 1'b0;
+wire [6:0] cm_idx = (io_write && io_address == 1'b0) ? io_writedata[6:0] : ram_address;
+dpram #(7, 8) rtc_ram_inst
+(
+	.clock     (clk),
+	.address_a (cm_arm ? mgmt_address[6:0] : (cm_idx == 7'h37) ? 7'h32 : cm_idx),
+	.data_a    (cm_arm ? mgmt_writedata : io_writedata),
+	.wren_a    (cm_arm || (io_write && io_address == 1'b1)),
+	.q_a       (ram_q),
+	.address_b (sq_a),
+	.data_b    (sq_new),
+	.wren_b    (sq_wr),
+	.q_b       (sq_v)
 );
 
 

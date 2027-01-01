@@ -1056,11 +1056,27 @@ ARCHITECTURE rtl OF ascal IS
 		RETURN v;
 	END FUNCTION;
 
+	-- P2i Lab (nnfilt, space only, 2026-12-31): with MASK_NEAREST alone (and no adaptive filter) the coefficients are always poly_nn's: 256 for one
+	-- of the two middle pixels, 0 for the three others. The filter then computes that pixel itself: p * 256 * 128 = p << 15, the sum keeps the bits
+	-- 26..8, and the bound returns the bits 14..7 = p. It is written so here: no multiplier (12 DSP blocks), no adder, no outer pixels.
+	CONSTANT NN_ONLY : boolean := (MASK(MASK_NEAREST)='1') AND (MASK(MASK_BILINEAR)='0') AND (MASK(MASK_SHARP_BILINEAR)='0') AND
+	                              (MASK(MASK_BICUBIC)='0') AND (MASK(MASK_POLY)='0') AND NOT ADAPTIVE;
+
 	-- 6 DSP 18*18 + 18*18
 	FUNCTION poly_calc(fi : poly_phase_interp_t;
 							 p  : arr_pix(0 TO 3)) RETURN type_poly_t IS
 		VARIABLE t : type_poly_t;
 	BEGIN
+		IF NN_ONLY THEN                                             -- (nnfilt)
+			t.r0:=(OTHERS=>'0'); t.r1:=(OTHERS=>'0'); t.g0:=(OTHERS=>'0'); t.g1:=(OTHERS=>'0'); t.b0:=(OTHERS=>'0'); t.b1:=(OTHERS=>'0');
+			IF fi.t1(15)='1' THEN
+				t.r0(22 DOWNTO 15):=signed(p(1).r); t.g0(22 DOWNTO 15):=signed(p(1).g); t.b0(22 DOWNTO 15):=signed(p(1).b);
+			END IF;
+			IF fi.t2(15)='1' THEN
+				t.r1(22 DOWNTO 15):=signed(p(2).r); t.g1(22 DOWNTO 15):=signed(p(2).g); t.b1(22 DOWNTO 15):=signed(p(2).b);
+			END IF;
+			RETURN t;
+		END IF;
 		-- 3.15 * 1.8 = 4.23
 		t.r0:=(fi.t0 * signed('0' & p(0).r) +
 					 fi.t1 * signed('0' & p(1).r));
@@ -1084,6 +1100,12 @@ ARCHITECTURE rtl OF ascal IS
 	FUNCTION poly_sum(t : type_poly_t) RETURN type_poly_s IS
 		VARIABLE s : type_poly_s;
 	BEGIN
+		IF NN_ONLY THEN                                             -- (nnfilt) one of the two is 0
+			s.r:=unsigned(t.r0(26 DOWNTO 8)) OR unsigned(t.r1(26 DOWNTO 8));
+			s.g:=unsigned(t.g0(26 DOWNTO 8)) OR unsigned(t.g1(26 DOWNTO 8));
+			s.b:=unsigned(t.b0(26 DOWNTO 8)) OR unsigned(t.b1(26 DOWNTO 8));
+			RETURN s;
+		END IF;
 		s.r:=unsigned(t.r0(26 DOWNTO 8)+t.r1(26 DOWNTO 8));
 		s.g:=unsigned(t.g0(26 DOWNTO 8)+t.g1(26 DOWNTO 8));
 		s.b:=unsigned(t.b0(26 DOWNTO 8)+t.b1(26 DOWNTO 8));

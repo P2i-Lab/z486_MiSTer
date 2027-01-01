@@ -356,9 +356,17 @@ always@(posedge clk_sys) begin
 	reg  [7:0] cnt = 0;
 	reg        vs_d0,vs_d1,vs_d2;
 	reg  [4:0] acx_att;
+	reg  [4:0] acx_sh = 0;
 	reg  [7:0] fb_crc;
 
 	coef_wr <= 0;
+
+	// P2i Lab (acxshf, space only, 2026-12-31): the filter's constant is shifted one bit a clock, not by a 40-bit barrel shifter (once, when the
+	// ARM has loaded it: ready 31 clocks later at most, while the filter is just leaving its reset)
+	if(acx_sh) begin
+		acx    <= acx >> 1;
+		acx_sh <= acx_sh - 1'd1;
+	end
 
 `ifndef MISTER_DEBUG_NOHDMI
 	shadowmask_wr <= 0;
@@ -369,7 +377,7 @@ always@(posedge clk_sys) begin
 		cmd <= 0;
 		areset <= 0;
 		acx_att <= 0;
-		acx <= acx >> acx_att;
+		if(acx_att) acx_sh <= acx_att;
 		io_dout_sys <= 0;
 	end
 	else
@@ -383,6 +391,7 @@ always@(posedge clk_sys) begin
 			if(io_din[7:0] == 'h39) begin
 				aflt_rate <= 7056000;
 				acx  <= 4258969;
+				acx_sh <= 0;
 				acx0 <= 3;
 				acx1 <= 3;
 				acx2 <= 1;
@@ -706,6 +715,7 @@ wire         bob_deint;
 		.MASK(8'h01),
 		.ADAPTIVE("false"),
 		.DOWNSCALE_NN("true"),
+		.INTER("false"),
 	`endif
 		.RAMBASE(32'h20000000),
 	`ifdef MISTER_SMALL_VBUF

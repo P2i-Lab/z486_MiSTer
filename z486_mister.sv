@@ -311,14 +311,6 @@ wire  [4:0] vol_line_r;
 wire  [1:0] vol_spk;
 wire  [4:0] vol_en;
 reg  [16:0] spk_out;
-reg  [18:0] mix_tmp_l;
-reg  [18:0] mix_tmp_r;
-wire [15:0] mix_dry_l;
-wire [15:0] mix_dry_r;
-reg   [8:0] dc_div = 0;
-reg         dc_ce = 0;         // CLK_AUDIO / 512 = 48 kHz
-reg  [15:0] core_audio_l_r;
-reg  [15:0] core_audio_r_r;
 wire        dummy_sd_clk;
 wire        dummy_sd_cmd;
 wire  [3:0] dummy_sd_dat;
@@ -983,80 +975,36 @@ cdda #(24576000) cdda_inst
 	.AUDIO_R   (cdda_r)
 );
 
-wire [15:0] master_l;
-wire [15:0] master_r;
-wire [15:0] sb_l;
-wire [15:0] sb_r;
-wire [15:0] opl_l;
-wire [15:0] opl_r;
-wire [15:0] cd_l;
-wire [15:0] cd_r;
-wire [15:0] mt32_l;
-wire [15:0] mt32_r;
-wire        sb_volume_valid;
-wire [15:0] mix_cmp_l;
-wire [15:0] mix_cmp_r;
-wire [15:0] mix_pre_l = status[21:20] ? mix_cmp_l : mix_dry_l;
-wire [15:0] mix_pre_r = status[21:20] ? mix_cmp_r : mix_dry_r;
 wire  [4:0] vol_mt32_l = ~status[25] ? vol_midi_l : vol_en[4] ? vol_line_l : 5'd0;
 wire  [4:0] vol_mt32_r = ~status[25] ? vol_midi_r : vol_en[3] ? vol_line_r : 5'd0;
 
-acompr acompr_l(CLK_AUDIO, status[21], mix_dry_l, mix_cmp_l);
-acompr acompr_r(CLK_AUDIO, status[21], mix_dry_r, mix_cmp_r);
-
-sb_volume #(.NUM_CH(10), .SAMPLE_WIDTH(16)) sb_volume_inst (
-	.clk(CLK_AUDIO),
-	.sbp(sbp),
-	.volumes_in({vol_master_l, vol_master_r,
-	             vol_voice_l,  vol_voice_r,
-	             vol_midi_l,   vol_midi_r,
-	             vol_cd_l,     vol_cd_r,
-	             vol_mt32_l,   vol_mt32_r}),
-	.samples_in({mix_pre_l,    mix_pre_r,
-	             sample_sb_l,  sample_sb_r,
-	             sample_opl_l, sample_opl_r,
-	             cdda_l,       cdda_r,
-	             mt32_i2s_l,   mt32_i2s_r}),
-	.samples_out({master_l, master_r,
-	              sb_l,     sb_r,
-	              opl_l,    opl_r,
-	              cd_l,     cd_r,
-	              mt32_l,   mt32_r}),
-	.valid(sb_volume_valid)
+core_mix core_mix_inst
+(
+	.clk        (CLK_AUDIO),
+	.sbp        (sbp),
+	.volumes_in ({vol_master_l, vol_master_r,
+	              vol_voice_l,  vol_voice_r,
+	              vol_midi_l,   vol_midi_r,
+	              vol_cd_l,     vol_cd_r,
+	              vol_mt32_l,   vol_mt32_r}),
+	.sb_l       (sample_sb_l),
+	.sb_r       (sample_sb_r),
+	.opl_l      (sample_opl_l),
+	.opl_r      (sample_opl_r),
+	.cd_l       (cdda_l),
+	.cd_r       (cdda_r),
+	.mt32_l     (mt32_i2s_l),
+	.mt32_r     (mt32_i2s_r),
+	.base_l     ({2'b00, spk_out} + {5'b00000, sample_cms_l, sample_cms_l[8:4]}),
+	.base_r     ({2'b00, spk_out} + {5'b00000, sample_cms_r, sample_cms_r[8:4]}),
+	.swap       (status[56]),
+	.cd_en_l    (vol_en[2]),
+	.cd_en_r    (vol_en[1]),
+	.mt32_mute  (mt32_mute),
+	.comp       (status[21:20]),
+	.out_l      (core_audio_l),
+	.out_r      (core_audio_r)
 );
-
-wire [15:0] sb_l_swap = status[56] ? sb_r : sb_l;
-wire [15:0] sb_r_swap = status[56] ? sb_l : sb_r;
-
-always @(posedge CLK_AUDIO) begin
-	if (sb_volume_valid) begin
-		core_audio_l_r <= master_l;
-		core_audio_r_r <= master_r;
-
-		// 19 bits: the sum of all sources cannot wrap
-		mix_tmp_l <= {2'b00, spk_out}
-		           + {5'b00000, sample_cms_l, sample_cms_l[8:4]}
-		           + {{3{sb_l_swap[15]}}, sb_l_swap}
-		           + {{3{opl_l[15]}}, opl_l}
-		           + (vol_en[2] ? {{3{cd_l[15]}}, cd_l} : 19'd0)
-		           + (mt32_mute ? 19'd0 : {{3{mt32_l[15]}}, mt32_l});
-		mix_tmp_r <= {2'b00, spk_out}
-		           + {5'b00000, sample_cms_r, sample_cms_r[8:4]}
-		           + {{3{sb_r_swap[15]}}, sb_r_swap}
-		           + {{3{opl_r[15]}}, opl_r}
-		           + (vol_en[1] ? {{3{cd_r[15]}}, cd_r} : 19'd0)
-		           + (mt32_mute ? 19'd0 : {{3{mt32_r[15]}}, mt32_r});
-	end
-
-	dc_div <= dc_div + 1'd1;
-	dc_ce  <= &dc_div;
-end
-
-mix_dc_block dcb_l(CLK_AUDIO, dc_ce, mix_tmp_l, mix_dry_l);
-mix_dc_block dcb_r(CLK_AUDIO, dc_ce, mix_tmp_r, mix_dry_r);
-
-assign core_audio_l = core_audio_l_r;
-assign core_audio_r = core_audio_r_r;
 
 always @(*) begin
 	debug_uart_enqueue = 1'b0;
@@ -1377,62 +1325,89 @@ wire mt32_lcd = mt32_lcd_on & mt32_lcd_en;
 
 endmodule
 
+// P2i Lab (audpost, space only, 2026-12-31): the volumes, the sum of the sources, the DC blocker, the compressor and the master volume, one channel
+// a clock through one multiplier and one adder (before: all ten products kept, two sums of five terms, two blockers, two compressors). The same
+// values; they stand one round of ten clocks (0.4 us) earlier.
+//   slot      0       1       2     3     4      5      6     7     8         9
+//   sample    mt32_r  mt32_l  cd_r  cd_l  opl_r  opl_l  sb_r  sb_l  master_r  master_l
+// The product of a slot stands in the next clock. So the right sum is complete in the clock of slot 8 and the left one in that of slot 9, just when
+// the master volume takes them, through the blocker and the compressor (five additions in the 40 ns of this clock).
+module core_mix
+(
+	input             clk,
+	input             sbp,             // SBPro: 1, SB16: 0
+	input      [49:0] volumes_in,      // 5 bits a slot, slot 9 first
+	input      [15:0] sb_l,   sb_r,
+	input      [15:0] opl_l,  opl_r,
+	input      [15:0] cd_l,   cd_r,
+	input      [15:0] mt32_l, mt32_r,
+	input      [18:0] base_l, base_r,  // the sources without a volume here
+	input             swap,            // left and right of the Sound Blaster exchanged
+	input             cd_en_l, cd_en_r, mt32_mute,
+	input       [1:0] comp,            // 0 - no compressor, 1 - x2, 2 or 3 - x4
+	output reg [15:0] out_l = 0,
+	output reg [15:0] out_r = 0
+);
+
+// SB16 gains: volume = 0 to 31 (5-bit) => -62 dB to 0 dB, in 2 dB steps; SBPro: 0 to 7 (3-bit) => -46 dB to 0 dB, in approximate 4 dB steps
+localparam [127:0] sbp_gain_lut = {
+	16'hFFFF, 16'hB53C, 16'h725A, 16'h4827, 16'h2893, 16'h1456, 16'h0A31, 16'h0148 };
+localparam [511:0] sb16_gain_lut = {
+	16'hFFFF, 16'hCB59, 16'hA186, 16'h804E, 16'h65EA, 16'h50F4, 16'h404E, 16'h3314, 16'h2893, 16'h203A, 16'h199A, 16'h1456, 16'h1027, 16'h0CD5, 16'h0A31, 16'h0818,
+	16'h066E, 16'h051C, 16'h040F, 16'h0339, 16'h028F, 16'h0209, 16'h019E, 16'h0148, 16'h0105, 16'h00CF, 16'h00A5, 16'h0083, 16'h0068, 16'h0053, 16'h0042, 16'h0034 };
+
+reg   [3:0] ch = 0;
+always @(posedge clk) ch <= (ch == 4'd9) ? 4'd0 : ch + 1'd1;
+
+wire  [3:0] cs  = {ch[3:1], ch[0] ^ (swap & ch[2] & ch[1])};
+wire  [4:0] vol = volumes_in[5*cs +: 5];
+wire [15:0] pre;
+wire [159:0] smp = {pre, pre, sb_l, sb_r, opl_l, opl_r, cd_l, cd_r, mt32_l, mt32_r};
+reg        [16:0] gain;
+reg signed [15:0] sample;
+reg               en;
+always @(posedge clk) begin
+	gain   <= (vol == 5'd31) ? 17'h10000 : sbp ? {1'b0, sbp_gain_lut[vol[3:1]*16 +: 16]} : {1'b0, sb16_gain_lut[vol*16 +: 16]};
+	sample <= smp[16*cs +: 16];
+	en     <= ~((ch[3:1] == 0) & mt32_mute) & ~((ch == 4'd2) & ~cd_en_r) & ~((ch == 4'd3) & ~cd_en_l);
+end
+wire signed [33:0] prod = $signed({1'b0, gain}) * sample;
+wire        [15:0] p = prod[31:16];
+
+// the two sums in turn (19 bits: the sum of all sources cannot wrap)
+reg  [18:0] s0, s1;
+wire [18:0] st = (ch == 4'd1) ? base_r : (ch == 4'd2) ? base_l : s1;
+always @(posedge clk) {s1, s0} <= {s0, st + (en ? {{3{p[15]}}, p} : 19'd0)};
+
 // Removes a constant offset from the mix, like the coupling capacitors of a real sound card, and saturates to 16 bits.
 // A Sound Blaster DSP holds its last sample: Monkey Island leaves it at full scale. Inaudible by itself, but it takes
 // the headroom on one side and lifts everything above the knee of Audio Boost, which then attenuates.
-// First-order high-pass; with a 48 kHz ce the corner is at 48000 / (2 pi 2^11) = 3.7 Hz.
-module mix_dc_block
-(
-	input             clk,
-	input             ce,
-	input      [18:0] inp,
-	output reg [15:0] out
-);
-
-reg  [29:0] acc = 0;                                             // the offset, 19.11 bits
-wire [19:0] ac  = {inp[18], inp} - {acc[29], acc[29:11]};        // the mix without it
-
+// First-order high-pass; followed at CLK_AUDIO / 512 = 48 kHz, its corner is at 48000 / (2 pi 2^11) = 3.7 Hz. (19.11 bits a side)
+reg   [8:0] dc_div = 0;
+reg         pend = 0, upd = 0;
+reg  [29:0] acc0 = 0, acc1 = 0;
+wire [19:0] ac  = {s0[18], s0} - {acc1[29], acc1[29:11]};
+wire [15:0] dry = (&ac[19:15] | ~|ac[19:15]) ? ac[15:0] : {ac[19], {15{~ac[19]}}};
 always @(posedge clk) begin
-	if(ce) acc <= acc + {{10{ac[19]}}, ac};
-	out <= (&ac[19:15] | ~|ac[19:15]) ? ac[15:0] : {ac[19], {15{~ac[19]}}};
+	dc_div <= dc_div + 1'd1;
+	pend   <= (&dc_div) | (pend & (ch != 4'd7));
+	if(ch == 4'd7) upd <= pend;
+	if(ch[3]) {acc1, acc0} <= {acc0, acc1 + (upd ? {{10{ac[19]}}, ac} : 30'd0)};
 end
 
-endmodule
+// the compressor: x2 up to 14044 and then 1/4, or x4 up to 7400 and then 1/8
+localparam [15:0] X1 = 16'd14044, B1 = 16'd28088, X2 = 16'd7400, B2 = 16'd29600;
+wire        md  = comp[1];
+wire [15:0] v   = dry[15] ? -dry : dry;
+wire [16:0] d   = {1'b0, v} - {1'b0, md ? X2 : X1};
+wire [15:0] y   = d[16] ? (md ? {v[13:0], 2'b00} : {v[14:0], 1'b0}) : (md ? {3'b000, d[15:3]} : {2'b00, d[15:2]}) + (md ? B2 : B1);
+wire [15:0] ys  = y[15] ? 16'h7FFF : y;                        // the curve reaches 32768..32771 at the top of the range
+assign      pre = (comp == 0) ? dry : dry[15] ? -ys : ys;
 
-module acompr
-(
-	input             clk,
-	input             mode,
-	input      [15:0] inp,
-	output reg [15:0] out
-);
-
-localparam [3:0] comp_f1 = 4;
-localparam [3:0] comp_a1 = 2;
-localparam       comp_x1 = ((32767 * (comp_f1 - 1)) / ((comp_f1 * comp_a1) - 1)) + 1;
-localparam       comp_b1 = comp_x1 * comp_a1;
-
-localparam [3:0] comp_f2 = 8;
-localparam [3:0] comp_a2 = 4;
-localparam       comp_x2 = ((32767 * (comp_f2 - 1)) / ((comp_f2 * comp_a2) - 1)) + 1;
-localparam       comp_b2 = comp_x2 * comp_a2;
-
+reg  [15:0] hold;
 always @(posedge clk) begin
-	reg [15:0] v, v1, v2, v3;
-	reg vs, vs1, vs3;
-
-	v   <= inp[15] ? -inp : inp;
-	vs  <= inp[15];
-
-	v1  <= (v < comp_x1[15:0]) ? (v * comp_a1) : (((v - comp_x1[15:0])/comp_f1) + comp_b1[15:0]);
-	v2  <= (v < comp_x2[15:0]) ? (v * comp_a2) : (((v - comp_x2[15:0])/comp_f2) + comp_b2[15:0]);
-	vs1 <= vs;
-
-	// The curve reaches 32768..32771 at the top of the range: saturate, or the sign flips
-	v3  <= (mode ? v2[15] : v1[15]) ? 16'h7FFF : mode ? v2 : v1;
-	vs3 <= vs1;
-
-	out <= vs3 ? -v3 : v3;
+	if(ch == 4'd9) hold <= p;
+	if(ch == 4'd0) {out_l, out_r} <= {p, hold};
 end
 
 endmodule

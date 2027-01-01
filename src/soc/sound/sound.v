@@ -95,17 +95,14 @@ always @(posedge clk) readdata <= mixer_rd ? mixer_val :
 reg [27:0] clk_rate;
 always @(posedge clk) clk_rate <= clock_rate;
 
-reg ce_1us;
-// Keep the accumulator outside the always block. Verilator treats a block-local
-// declaration here as automatic, which prevents the 1 us tick from accumulating.
-reg [27:0] ce_1us_sum = 0;
+// P2i Lab (acc1, space only, 2026-12-31): one adder: the register is the former sum less the rate, before the correction, so its sign is the
+// comparison: the same pulses in the same clocks.
+reg  [27:0] ce_1us_w = 28'h8000000;
+wire        ce_1us = ~ce_1us_w[27];
+reg  [27:0] rate_1us;         // (a constant)
 always @(posedge clk) begin
-	ce_1us = 0;
-	ce_1us_sum = ce_1us_sum + 28'd1000000;
-	if(ce_1us_sum >= clk_rate) begin
-		ce_1us_sum = ce_1us_sum - clk_rate;
-		ce_1us = 1;
-	end
+	rate_1us <= 28'd1000000 - clock_rate;
+	ce_1us_w <= ce_1us_w + (ce_1us_w[27] ? 28'd1000000 : rate_1us);
 end
 
 //------------------------------------------------------------------------------ dsp

@@ -421,12 +421,19 @@ wire enable_counting = enable_imm;
 // ================================================================================================
 `endif
 
-wire [15:0] counter_minus_1 =
-    (bcd && !counter[15:0]) ? 16'h9999 :
-    (bcd && !counter[11:0]) ? { counter[15:12] - 1'd1, 12'h999 } :
-    (bcd && !counter[7:0])  ? { counter[15:8]  - 1'd1,   8'h99 } :
-    (bcd && !counter[3:0])  ? { counter[15:4]  - 1'd1,    4'h9 } :
-                                counter - 1'd1;
+// P2i Lab (pitdec, space only, 2026-12-31): the count one lower, or two lower in mode 3, digit by digit: a digit that borrows becomes 9 (BCD) or F.
+// (In mode 3 a count is even. An odd BCD count in mode 3, left by a mode change without a new count, now stays BCD; before, 01 became FF.)
+wire       dec2 = (mode[1:0] == 2'd3);
+wire       bor1 = dec2 ? (counter[3:1] == 3'd0) : (counter[3:0] == 4'd0);
+wire       bor2 = bor1 && counter[7:4]  == 4'd0;
+wire       bor3 = bor2 && counter[11:8] == 4'd0;
+function [3:0] pit_digit(input [3:0] d, input b, input bcd);
+    pit_digit = !b ? d : (d == 4'd0) ? (bcd ? 4'h9 : 4'hF) : d - 4'd1;
+endfunction
+function [3:0] pit_digit0(input [3:0] d, input two, input bcd);
+    pit_digit0 = (d == 4'd0) ? (two ? (bcd ? 4'h8 : 4'hE) : (bcd ? 4'h9 : 4'hF)) : (d == 4'd1 && two) ? (bcd ? 4'h9 : 4'hF) : d - (two ? 4'd2 : 4'd1);
+endfunction
+wire [15:0] counter_next = {pit_digit(counter[15:12], bor3, bcd), pit_digit(counter[11:8], bor2, bcd), pit_digit(counter[7:4], bor1, bcd), pit_digit0(counter[3:0], dec2, bcd)};
 
 // Counting Element (CE)
 // On the falling edge of clock the counter can be:
@@ -436,7 +443,7 @@ reg [15:0] counter;
 always @(posedge clk) begin
     if(!rst_n)               counter <= 16'd0;
     else if(load_counter)    counter <= { counter_m, counter_l[7:1], counter_l[0] & (mode[1:0] != 2'd3) };
-    else if(enable_counting) counter <= counter_minus_1 - (mode[1:0] == 2'd3);
+    else if(enable_counting) counter <= counter_next;
 end
 
 //-------------------------------------------------------------------------------------------------

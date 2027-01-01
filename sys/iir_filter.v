@@ -175,13 +175,18 @@ begin
 end
 endfunction
 
-(* ramstyle = "logic" *) reg [39:0] intreg[2];
+// P2i Lab (audpost, space only, 2026-12-31): the two channels take turns at every ce, and each reads and writes its own register: so the two
+// form a ring, and the present channel's stands at its end (it was chosen by ch, 40 gates in each of the three taps).
+(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [39:0] intreg0, intreg1;
 always @(posedge clk, posedge reset) begin
-	if(reset) {intreg[0],intreg[1]} <= 80'd0;
-	else if(ce) intreg[ch] <= x_mul(x) - y_mul[60:21] + z;
+	if(reset) {intreg0,intreg1} <= 80'd0;
+	else if(ce) begin
+		intreg0 <= intreg1;
+		intreg1 <= x_mul(x) - y_mul[60:21] + z;
+	end
 end
 
-assign tap = intreg[ch];
+assign tap = intreg0;
 
 endmodule
 

@@ -37,6 +37,9 @@ module main_memory #(
     input      [3:0]  cpu_src_v,
     input     [75:0]  cpu_src_a,        // four addresses, bits 31:13 of each
     input             cpu_write,        // 1=write, 0=read
+    // P2i Lab (vpost): the request is a posted write to the video memory (z486, bus_unit.sv): nothing waits for its answer; cpu_post_ready: it is taken
+    input             cpu_posted,
+    output            cpu_post_ready,
     input      [1:0]  ram_size,         // 0/1/2/3 = 16/32/64/128MB
 
     // Memory interface - goes to SDRAM (valid/ready)
@@ -94,7 +97,7 @@ module main_memory #(
 );
 
 reg vga_busy;
-assign vga_busy_o = vga_busy;
+assign vga_busy_o = vga_busy || vga_write || vga_write_dword;        // (vpost) or on its way to the card
 reg   [1:0] vga_mask;
 reg   [1:0] vga_cmp;
 reg vga_dout_ready;
@@ -226,6 +229,30 @@ localparam FB_READ_WAIT = 5;   // await read data
 localparam UNMAPPED_READ = 6;
 localparam SHARED_DROP = 7;
 
+// P2i Lab (vpost, the Fast core, 2026-12-29): A POSTED VIDEO WRITE THAT THE CARD TAKES IN ONE CLOCK IS TAKEN IN THE CLOCK IN WHICH IT IS SEEN: a byte in every
+// mode, a double word where the card writes its four planes at once (vga_dword_write_ok). The card gets it a clock later, as before, and this state
+// machine is ready for the next one then. (Each stood here for a clock, waited a second one for its acceptance and left the bus empty for a third.) Everything
+// else, the bytes of a word or of a planar double word, the frame buffer in the DDR3, goes the former way; its acceptance (vga_accepted) ends the
+// posted request too, and the next one follows without an empty clock. The window's test takes the address of source 0, where posted writes stand.
+// +p2i_vpostm_break=N (simulation only, broken versions for tb_vga_post.sv): 1, a word is taken like a byte; 2, the window is not looked at; 3, the frame buffer is not.
+logic [1:0] vpostm_break_sim = 2'd0;
+// synthesis translate_off
+initial if (!$value$plusargs("p2i_vpostm_break=%d", vpostm_break_sim)) vpostm_break_sim = 2'd0;
+// synthesis translate_on
+wire post_win = (((SRC_DECODE ? cpu_src_a[3:2] : cpu_addr[16:15]) & vga_mask) == vga_cmp) || (vpostm_break_sim == 2'd2);
+wire post_one = (cpu_be == 4'b0001) || (cpu_be == 4'b0010) || (cpu_be == 4'b0100) || (cpu_be == 4'b1000) || ((vpostm_break_sim == 2'd1) && (cpu_be == 4'b0011));
+wire post_dw  = vga_dword_write_ok && (&cpu_be);
+wire post_now = cpu_posted && (state == IDLE) && (!vga_fb_en || (vpostm_break_sim == 2'd3)) && post_win && (post_dw || post_one);
+assign cpu_post_ready = vga_accepted || post_now;
+// synthesis translate_off
+always @(posedge clk) if (!reset) begin
+    if (cpu_posted && !(cpu_valid && cpu_write && (cpu_addr[31:17] == 15'h5)))
+        $fatal(1, "P2I VPOSTM MISMATCH: a posted write that is none: valid %b write %b at %08x", cpu_valid, cpu_write, cpu_addr);
+    if (post_now && !vga_rgn && (vpostm_break_sim == 2'd0))
+        $fatal(1, "P2I VPOSTM MISMATCH: a posted write at %08x is taken for the card, the window is not there", cpu_addr);
+end
+// synthesis translate_on
+
 // DDR3 framebuffer write: assert WE while in FB_WRITE; accepted when ~busy.
 assign fb_ddram_we       = (state == FB_WRITE);
 // Avalon-MM requires a master to HOLD read asserted until the slave reports
@@ -313,6 +340,11 @@ always @(posedge clk) begin
                     end
                 end
 
+                // P2i Lab (fbdin, space only, 2026-12-31): the data word follows the request all the time, a packed one on both halves; the byte
+                // enables say which bytes count
+                fb_ddram_din <= (shared_rgn || lfb_rgn || vga_chain4) ? {2{cpu_din}} : (vga_write_mode == 2'd1) ? {2{vga_data}} :
+                                {{4{fb_pl_d[15:8]}}, {4{fb_pl_d[7:0]}}};
+
                 fb_shared <= 0;
                 fb_more <= 0;
                 fb_second <= 0;
@@ -335,7 +367,6 @@ always @(posedge clk) begin
                         if (cpu_write) begin
                             state <= FB_WRITE;
                             fb_ddram_be <= cpu_addr[2] ? {cpu_be, 4'd0} : {4'd0, cpu_be};
-                            fb_ddram_din <= cpu_addr[2] ? {cpu_din, 32'd0} : {32'd0, cpu_din};
                         end else begin
                             state <= FB_READ;
                             fb_read_high_dword <= cpu_addr[2];
@@ -368,11 +399,15 @@ always @(posedge clk) begin
                     if (cpu_write) begin
                         state <= FB_WRITE;
                         fb_ddram_be  <= cpu_addr[2] ? {cpu_be, 4'b0}   : {4'b0,  cpu_be};
-                        fb_ddram_din <= cpu_addr[2] ? {cpu_din, 32'b0} : {32'b0, cpu_din};
                     end else begin
                         state <= FB_READ;
                         fb_read_high_dword <= cpu_addr[2];
                     end
+                end else if (post_now) begin                                    // P2i Lab (vpost): taken, and ready for the next one
+                    vga_wr_done <= 1;
+                    vga_write_dword <= post_dw;
+                    vga_write <= !post_dw;
+                    if (post_dw) vga_writedata_dword <= cpu_din;
                 end else if (cpu_valid && vga_rgn) begin
                     vga_accepted <= 1;
                     vga_busy <= 1;
@@ -400,13 +435,10 @@ always @(posedge clk) begin
                         if (vga_chain4) begin
                             fb_ddram_addr <= framebuffer_byte_address(vga_wr_seg) >> 3;
                             fb_ddram_be   <= cpu_addr[2] ? {cpu_be, 4'b0}   : {4'b0,  cpu_be};
-                            fb_ddram_din  <= cpu_addr[2] ? {cpu_din, 32'b0} : {32'b0, cpu_din};
                         end else begin
                             fb_ddram_addr <= framebuffer_byte_address(vga_wr_seg) >> 3;
                             // P2i Lab (svpl): each byte its group of pixels, through the map mask
                             fb_ddram_be  <= {{4{fb_pl_en[1]}} & vga_map_mask, {4{fb_pl_en[0]}} & vga_map_mask};
-                            fb_ddram_din <= (vga_write_mode == 2'd1) ? {2{vga_data}} :
-                                                                       {{4{fb_pl_d[15:8]}}, {4{fb_pl_d[7:0]}}};
                             fb_more      <= fb_pl_two;
                             fb_hi_be     <= {{4{cpu_be[3]}} & vga_map_mask, {4{cpu_be[2]}} & vga_map_mask};
                             fb_hi_din    <= cpu_din[31:16];
@@ -509,7 +541,7 @@ always @(posedge clk) begin
                     vga_address[1:0] <= vga_address[1:0] + 2'd1;
                     vga_writedata <= vga_data[7:0];
                     vga_data <= {8'h00, vga_data[31:8]};
-                    if (!vga_be) begin
+                    if (VGA_BYTE_A_CLOCK ? (vga_be[3:1] == 3'd0) : !vga_be) begin       // (vpost) with its last byte, not a clock behind it
                         state <= IDLE;
                         vga_busy <= 0;
                         vga_wr_done <= 1;

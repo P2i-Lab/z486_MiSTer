@@ -312,12 +312,13 @@ wire        dma_16bit;
 
 // Boot loader signals
 reg [3:0]   boot_state;
-reg [31:0]  boot_addr;
+reg [17:3]  boot_addr;     // P2i Lab (bootad, space only, 2026-12-31): the place in the 256 KB from 000C0000h; the other bits are constants
+reg [17:2]  sd_avm_a;
+wire [31:0] sd_avm_address = {14'd3, sd_avm_a, 2'b00};
 reg         boot_done = 1'b0;
 reg         cpu_reset_n;
 reg  [3:0]  cpu_warm_reset_count;
 reg [63:0]  boot_read_data;
-reg [31:0]  boot_dest_addr;
 reg         boot_write_phase;
 reg         ddram_rd_r;
 
@@ -529,6 +530,7 @@ wire        cpu_triple_fault_reset;
 wire  [2:0]  cpu_src_v;                 // P2i Lab (ramsel): the CPU request's sources
 wire [31:13] cpu_src_x, cpu_src_d, cpu_src_i;
 wire [12:10] cpu_src_xl, cpu_src_dl, cpu_src_il;    // P2i Lab (bisel)
+wire         cpu_posted, cpu_post_ready;            // P2i Lab (vpost): the request is a posted video write; main_memory has it
 
 z486 #(
     .PROTECT_UMA_ROM(1),
@@ -540,6 +542,7 @@ z486 #(
     .ENABLE_DEVICE_MMIO(ENABLE_VOODOO),
     .DEVICE_MMIO_MASK(32'hff00_0000),
     .DIN_MEM(1),                        // P2i Lab (dinmem)
+    .POST_BUS(1),                       // P2i Lab (vpost)
     .RESET_CS_BASE(32'h000F_0000),      // P2i Lab (romlow, below: the boot loader)
     .CLOCK_RATE_MHZ(CPU_CLOCK_MHZ)
 ) z486_cpu (
@@ -571,6 +574,8 @@ z486 #(
     .ready             (cpu_ready),
     .resp_valid        (cpu_resp_valid),
     .line_resp_valid   (cpu_line_resp_valid),
+    .posted            (cpu_posted),    // P2i Lab (vpost)
+    .post_ready        (cpu_post_ready),
     .intr              (cpu_intr),
     .nmi               (1'b0),
     .inta              (cpu_inta),
@@ -780,6 +785,8 @@ main_memory #(.ENABLE_SHARED_MAILBOX(ENABLE_SHARED_MAILBOX), .SRC_DECODE(1'b1)) 
     .cpu_src_v         (mm_src_v),      // P2i Lab (ramsel)
     .cpu_src_a         (mm_src_a),
     .cpu_write         (mm_write),
+    .cpu_posted        (boot_done && cpu_posted),       // P2i Lab (vpost)
+    .cpu_post_ready    (cpu_post_ready),
     .ram_size          (ram_size_held), // P2i Lab (ramheld)
 
     // SDRAM interface (valid/ready)
@@ -872,9 +879,9 @@ wire        dma_mem_resp_valid;
 wire [3:0]  dma_mem_be = dma_held_16bit ?
     (dma_held_addr[1] ? 4'b1100 : 4'b0011) :
     (4'b0001 << dma_held_addr[1:0]);
-wire [31:0] dma_mem_din = dma_held_16bit ?
-    (dma_held_addr[1] ? {dma_held_data, 16'h0000} : {16'h0000, dma_held_data}) :
-    ({24'h0, dma_held_data[7:0]} << {dma_held_addr[1:0], 3'b000});
+// P2i Lab (dmalan, space only, 2026-12-31): the data on every lane; the byte enables say which of them count
+wire  [7:0] dma_din_hi = dma_held_16bit ? dma_held_data[15:8] : dma_held_data[7:0];
+wire [31:0] dma_mem_din = {2{dma_din_hi, dma_held_data[7:0]}};
 
 assign ext_mem0_addr       = mem_address;
 assign ext_mem0_din        = mem_din;
@@ -1167,11 +1174,10 @@ joystick #(.CLOCK_RATE(SYS_FREQ)) joystick
 // while iobus_adapter provides 32-bit IDE access via iobus_ide_* signals.
 wire [3:0] ide_address = {iobus_address[9],iobus_address[2:0]};
 
-reg  [31:0] sd_avm_address;
 reg  [31:0] sd_avm_writedata;
 reg   [3:0] sd_avm_byteenable;
 reg         sd_avm_write;
-wire [31:0] boot_ddr_byte_addr = 32'h000C0000 + boot_addr;
+wire [31:0] boot_ddr_byte_addr = {14'd3, boot_addr, 3'b000};
 
 assign dbg_sd_avm_address   = sd_avm_address;
 assign dbg_sd_avm_writedata = sd_avm_writedata;
@@ -1254,7 +1260,8 @@ wire        ide0_wide     = iobus_ide_read | iobus_ide_write | ide0_wait;
 wire        ide0_io_read  = (iobus_read & ide0_cs) | (iobus_ide_read & ide0_cs) | ide0_wait;
 wire        ide0_io_write = (iobus_write & ide0_cs) | (iobus_ide_write & ide0_cs);
 wire [3:0]  ide0_io_addr  = ide0_wide ? iobus_ide_address : ide_address;
-wire [31:0] ide0_io_wdata = ide0_wide ? iobus_ide_writedata : {24'h0, iobus_writedata_byte};
+// P2i Lab (idelan, space only, 2026-12-31): the byte path never writes the data port, and the other registers take the lowest byte only
+wire [31:0] ide0_io_wdata = {iobus_ide_writedata[31:8], ide0_wide ? iobus_ide_writedata[7:0] : iobus_writedata_byte};
 wire        ide0_io_32    = ide0_wide ? iobus_ide_32 : 1'b0;
 
 ide ide0
@@ -1288,7 +1295,7 @@ wire        ide1_wide     = iobus_ide_read | iobus_ide_write | ide1_wait;
 wire        ide1_io_read  = (iobus_read & ide1_cs) | (iobus_ide_read & ide1_cs) | ide1_wait;
 wire        ide1_io_write = (iobus_write & ide1_cs) | (iobus_ide_write & ide1_cs);
 wire [3:0]  ide1_io_addr  = ide1_wide ? iobus_ide_address : ide_address;
-wire [31:0] ide1_io_wdata = ide1_wide ? iobus_ide_writedata : {24'h0, iobus_writedata_byte};
+wire [31:0] ide1_io_wdata = {iobus_ide_writedata[31:8], ide1_wide ? iobus_ide_writedata[7:0] : iobus_writedata_byte};
 wire        ide1_io_32    = ide1_wide ? iobus_ide_32 : 1'b0;
 
 ide ide1
@@ -1799,12 +1806,11 @@ always @(posedge clk_sys) begin
         boot_done <= 1'b0;
         cpu_reset_n <= 0;
         cpu_warm_reset_count <= 4'd0;
-        boot_addr <= 32'd0;
+        boot_addr <= '0;
         boot_read_data <= 64'd0;
-        boot_dest_addr <= 32'd0;
         boot_write_phase <= 1'b0;
         ddram_rd_r <= 1'b0;
-        sd_avm_address <= 32'd0;
+        sd_avm_a <= '0;
         sd_avm_writedata <= 32'd0;
         sd_avm_byteenable <= 4'd0;
         sd_avm_write <= 1'b0;
@@ -1822,7 +1828,7 @@ always @(posedge clk_sys) begin
         
         case (boot_state)
             BOOT_IDLE: if (!mem_busy) begin
-                boot_addr <= 32'd0;
+                boot_addr <= '0;
                 debug_boot_stage <= 1;
                 debug_sd_error <= 0;
                 $display("BOOT: copying DDR ROM window 0xC0000-0xFFFFF");
@@ -1847,11 +1853,10 @@ always @(posedge clk_sys) begin
             BOOT_DDR_WAIT: begin
                 if (ddram_dout_ready) begin
                     boot_read_data <= ddram_dout;
-                    boot_dest_addr <= 32'h000C0000 + boot_addr;
                     boot_write_phase <= 1'b0;
                     debug_boot_stage <= 3;
 
-                    if (!vga_bios_sig_checked && boot_addr == 32'd0) begin
+                    if (!vga_bios_sig_checked && boot_addr == '0) begin
                         vga_bios_first_word <= ddram_dout[15:0];
                         vga_bios_sig_checked <= 1'b1;
                         vga_bios_sig_bad <= ddram_dout[15:0] != 16'hAA55;
@@ -1863,12 +1868,11 @@ always @(posedge clk_sys) begin
 
             BOOT_WRITE_COPY: begin
                 if (!boot_write_phase) begin                                       // (romlow: two writes, no longer four)
-                    sd_avm_address <= boot_dest_addr;
                     sd_avm_writedata <= boot_read_data[31:0];
                 end else begin
-                    sd_avm_address <= boot_dest_addr + 32'd4;
                     sd_avm_writedata <= boot_read_data[63:32];
                 end
+                sd_avm_a <= {boot_addr, boot_write_phase};
 
                 sd_avm_byteenable <= 4'b1111;
                 sd_avm_write <= 1'b1;
@@ -1876,13 +1880,13 @@ always @(posedge clk_sys) begin
                 if (mm_ready) begin
                     if (!boot_write_phase) begin
                         boot_write_phase <= 1'b1;
-                    end else if (boot_addr == 32'h0003FFF8) begin
+                    end else if (&boot_addr) begin
                         bios_loaded <= 1'b1;
                         debug_boot_stage <= 4;
                         $display("BOOT: DDR ROM copy complete");
                         boot_state <= BOOT_COMPLETE;
                     end else begin
-                        boot_addr <= boot_addr + 32'd8;
+                        boot_addr <= boot_addr + 1'd1;
                         boot_state <= BOOT_DDR_REQ;
                     end
                 end

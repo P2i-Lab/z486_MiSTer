@@ -1,5 +1,5 @@
 
-module vga_out
+(* multstyle = "dsp" *) module vga_out
 (
 	input         clk,
 	input         ypbpr_en,
@@ -18,71 +18,45 @@ module vga_out
 	output reg    de_o
 );
 
-// P2i Lab: the inputs are registered first. In the z486 cores the analog output always takes the scaler's picture, on
-// the HDMI clock (148.5 MHz in the timing analysis), and the YPbPr adders below were fed straight from the OSD's
-// data-enable register (it blanks the 24 colour wires), across the chip: 6.2 ns of data delay in the 6.73 ns cycle,
-// -0.126 ns in z486fast15 seed 7. Colours and syncs all take one clock more, so the picture does not move.
-// (registers, not a shift register in a memory block: see osd.v)
-(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [23:0] din0;
-(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg        hsync0, vsync0, csync0, de0;
-always @(posedge clk) begin
-	din0   <= din;
-	hsync0 <= hsync;
-	vsync0 <= vsync;
-	csync0 <= csync;
-	de0    <= de;
-end
-
-wire [7:0] red   = din0[23:16];
-wire [7:0] green = din0[15:8];
-wire [7:0] blue  = din0[7:0];
-
 // http://marsee101.blog19.fc2.com/blog-entry-2311.html
-
-
 // Y  =       0.301*R + 0.586*G + 0.113*B (Y  =  0.299*R + 0.587*G + 0.114*B)
 // Pb = 128 - 0.168*R - 0.332*G + 0.500*B (Pb = -0.169*R - 0.331*G + 0.500*B)
 // Pr = 128 + 0.500*R - 0.418*G - 0.082*B (Pr =  0.500*R - 0.419*G - 0.081*B)
 
-reg  [7:0] y, pb, pr;
-(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [23:0] rgb;
+// P2i Lab (vgodsp, space only, 2026-12-31): the same sums in four DSP blocks instead of 160 gates and 140 registers:
+//   y = 77R + 150G + 29B, pb = 32768 - 42R - 85G + 128B, pr = 32768 + 128R - 106G - 21B
+// (0..65280, 383..65408 and 383..65408: the former limits at 0 and 255 never acted). One pair of products a block and a clock: the inputs go
+// straight into the blocks' own registers (the scaler's picture comes from across the chip, on 148.5 MHz), the third term follows a clock
+// later. As many clocks as before, for the colours and the syncs alike.
+// (registers, not a shift register in a memory block: see osd.v)
+reg [23:0] dout_r;
+assign     dout = dout_r;
 always @(posedge clk) begin
-	reg [18:0] y_1r, pb_1r, pr_1r;
-	reg [18:0] y_1g, pb_1g, pr_1g;
-	reg [18:0] y_1b, pb_1b, pr_1b;
-	reg [18:0] y_2, pb_2, pr_2;
-	(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [23:0] din1, din2;
+	reg signed [17:0] y_1, pb_1, pr_1;
+	reg        [12:0] y_1b;
+	reg        [15:0] y_2, pb_2, pr_2;
+	(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg [23:0] din0, din1, din2;
 	(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg hsync2, vsync2, csync2, de2;
 	(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg hsync1, vsync1, csync1, de1;
+	(* altera_attribute = "-name AUTO_SHIFT_REGISTER_RECOGNITION OFF" *) reg hsync0, vsync0, csync0, de0;
 
-	y_1r <= {red, 6'd0} + {red, 3'd0} + {red, 2'd0} + red;
-	pb_1r <= 19'd32768 - ({red, 5'd0} + {red, 3'd0} + {red, 1'd0});
-	pr_1r <= 19'd32768 + {red, 7'd0};
+	y_1  <= $signed({1'b0, din0[23:16]}) * 9'sd77 + $signed({1'b0, din0[15:8]}) * 10'sd150;
+	y_1b <= din0[7:0] * 5'd29;
+	pb_1 <= $signed({1'b0, din0[23:16]}) * -9'sd42 + $signed({1'b0, din0[15:8]}) * -9'sd85;
+	pr_1 <= $signed({1'b0, din0[15:8]}) * -9'sd106 + $signed({1'b0, din0[7:0]}) * -9'sd21;
 
-	y_1g  <= {green, 7'd0} + {green, 4'd0} + {green, 2'd0} + {green, 1'd0};
-	pb_1g <= {green, 6'd0} + {green, 4'd0} + {green, 2'd0} + green;
-	pr_1g <= {green, 6'd0} + {green, 5'd0} + {green, 3'd0} + {green, 1'd0};
+	y_2  <= y_1[15:0]  + {3'd0, y_1b};
+	pb_2 <= pb_1[15:0] + {1'b1, din1[7:0], 7'd0};
+	pr_2 <= pr_1[15:0] + {1'b1, din1[23:16], 7'd0};
 
-	y_1b  <= {blue, 4'd0} + {blue, 3'd0} + {blue, 2'd0} + blue;
-	pb_1b <= {blue, 7'd0};
-	pr_1b <= {blue, 4'd0} + {blue, 2'd0} + blue;
+	dout_r <= ypbpr_en ? {pr_2[15:8], y_2[15:8], pb_2[15:8]} : din2;
 
-	y_2  <= y_1r  + y_1g  + y_1b;
-	pb_2 <= pb_1r - pb_1g + pb_1b;
-	pr_2 <= pr_1r - pr_1g - pr_1b;
+	hsync_o <= hsync2; hsync2 <= hsync1; hsync1 <= hsync0; hsync0 <= hsync;
+	vsync_o <= vsync2; vsync2 <= vsync1; vsync1 <= vsync0; vsync0 <= vsync;
+	csync_o <= csync2; csync2 <= csync1; csync1 <= csync0; csync0 <= csync;
+	de_o    <= de2;    de2    <= de1;    de1    <= de0;    de0    <= de;
 
-	y  <= y_2[18] ? 8'd0 : y_2[16] ? 8'd255 :  y_2[15:8];
-	pb <= pb_2[18] ? 8'd0 : pb_2[16] ? 8'd255 : pb_2[15:8];
-	pr <= pr_2[18] ? 8'd0 : pr_2[16] ? 8'd255 : pr_2[15:8];
-
-	hsync_o <= hsync2; hsync2 <= hsync1; hsync1 <= hsync0;
-	vsync_o <= vsync2; vsync2 <= vsync1; vsync1 <= vsync0;
-	csync_o <= csync2; csync2 <= csync1; csync1 <= csync0;
-	de_o    <= de2;    de2    <= de1;    de1    <= de0;
-
-	rgb <= din2; din2 <= din1; din1 <= din0;
+	din2 <= din1; din1 <= din0; din0 <= din;
 end
-
-assign dout = ypbpr_en ? {pr, y, pb} : rgb;
 
 endmodule

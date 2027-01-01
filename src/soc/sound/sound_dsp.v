@@ -451,23 +451,15 @@ wire pause_finished  = pause_decrement && !len_left;
 
 //------------------------------------------------------------------------------ sample clk
 
-reg ce_smp;
-// Accumulator must be module-scope: Verilator treats a block-local `reg = 0`
-// here as automatic, so it never accumulates and ce_smp never fires (silent
-// SB audio in sim). Same fix as ce_1us in sound.v. Synthesis is unaffected
-// (a declared-in-always reg is a static power-up register either way).
-reg [27:0] smp_sum = 0;
+// P2i Lab (acc1, space only, 2026-12-31): one adder: the register is the former sum less the rate, before the correction, so its sign is the
+// comparison: the same pulses in the same clocks.
+reg  [27:0] smp_w = 28'h8000000;
+wire        ce_smp = ~smp_w[27];
+reg  [27:0] rate_smp;         // (a constant)
 always @(posedge clk) begin
-	if(!rst_n) begin
-		smp_sum = 0;
-	end else begin
-		ce_smp = 0;
-		smp_sum = smp_sum + clk_smp;
-		if(smp_sum >= clock_rate) begin
-			smp_sum = smp_sum - clock_rate;
-			ce_smp = 1;
-		end
-	end
+	rate_smp <= -clock_rate;
+	if(!rst_n) smp_w <= -clock_rate;
+	else       smp_w <= smp_w + clk_smp + (smp_w[27] ? 28'd0 : rate_smp);
 end
 
 reg [27:0] clk_smp;
@@ -513,87 +505,43 @@ end
 
 //------------------------------------------------------------------------------ dma commands
 
-localparam [4:0] S_IDLE                 = 5'd0;
-localparam [4:0] S_OUT_SINGLE_8_BIT     = 5'd1;
-localparam [4:0] S_OUT_SINGLE_4_BIT     = 5'd2;
-localparam [4:0] S_OUT_SINGLE_3_BIT     = 5'd3;
-localparam [4:0] S_OUT_SINGLE_2_BIT     = 5'd4;
-localparam [4:0] S_OUT_SINGLE_4_BIT_REF = 5'd5;
-localparam [4:0] S_OUT_SINGLE_3_BIT_REF = 5'd6;
-localparam [4:0] S_OUT_SINGLE_2_BIT_REF = 5'd7;
-localparam [4:0] S_OUT_AUTO_8_BIT       = 5'd8;
-localparam [4:0] S_OUT_AUTO_4_BIT_REF   = 5'd9;
-localparam [4:0] S_OUT_AUTO_3_BIT_REF   = 5'd10;
-localparam [4:0] S_OUT_AUTO_2_BIT_REF   = 5'd11;
-localparam [4:0] S_IN_SINGLE            = 5'd12;
-localparam [4:0] S_IN_AUTO              = 5'd13;
-localparam [4:0] S_OUT_SINGLE_HIGH      = 5'd14;
-localparam [4:0] S_OUT_AUTO_HIGH        = 5'd15;
-localparam [4:0] S_IN_SINGLE_HIGH       = 5'd16;
-localparam [4:0] S_IN_AUTO_HIGH         = 5'd17;
-localparam [4:0] S_OUT_SINGLE_NEW       = 5'd18;
-localparam [4:0] S_OUT_AUTO_NEW         = 5'd19;
-localparam [4:0] S_IN_SINGLE_NEW        = 5'd20;
-localparam [4:0] S_IN_AUTO_NEW          = 5'd21;
+// P2i Lab (dcmd, space only, 2026-12-31): the waiting command as its properties, not as one of 22 states decoded at each use
+wire dma_cmd_new = cmd_new_single_output || cmd_new_auto_output || cmd_new_single_input || cmd_new_auto_input;
+wire dma_cmd_in  = cmd_single_dma_input || cmd_auto_dma_input || cmd_high_single_dma_input || cmd_high_auto_dma_input || cmd_new_single_input || cmd_new_auto_input;
+wire dma_cmd_ref = cmd_single_4_adpcm_out_ref || cmd_single_3_adpcm_out_ref || cmd_single_2_adpcm_out_ref ||
+                   cmd_auto_4_adpcm_out_ref || cmd_auto_3_adpcm_out_ref || cmd_auto_2_adpcm_out_ref;
+wire dma_cmd_4b  = cmd_single_4_adpcm_out || cmd_single_4_adpcm_out_ref || cmd_auto_4_adpcm_out_ref;
+wire dma_cmd_3b  = cmd_single_3_adpcm_out || cmd_single_3_adpcm_out_ref || cmd_auto_3_adpcm_out_ref;
+wire dma_cmd_2b  = cmd_single_2_adpcm_out || cmd_single_2_adpcm_out_ref || cmd_auto_2_adpcm_out_ref;
+wire dma_cmd_au  = cmd_auto_dma_out || cmd_auto_4_adpcm_out_ref || cmd_auto_3_adpcm_out_ref || cmd_auto_2_adpcm_out_ref || cmd_auto_dma_input ||
+                   cmd_high_auto_dma_out || cmd_high_auto_dma_input || cmd_new_auto_output || cmd_new_auto_input;
+wire dma_cmd_any = dma_cmd_new || dma_cmd_in || dma_cmd_ref || dma_cmd_4b || dma_cmd_3b || dma_cmd_2b || dma_cmd_au ||
+                   cmd_single_dma_output || cmd_high_single_dma_out;
 
-reg [4:0] dma_command;
-
+reg       dcmd_v;     // a command waits
+reg       dcmd_auto;  // auto-init, else single
+reg       dcmd_in;    // recording
+reg       dcmd_new;   // Bxh / Cxh
+reg       dcmd_ref;   // ADPCM with a reference byte
+reg [1:0] dcmd_type;  // ADPCM_NONE, _4BIT, _3BIT, _2BIT
 always @(posedge clk) begin
-	if(!rst_n)                                  dma_command <= S_IDLE;
-	else if(sw_reset)                           dma_command <= S_IDLE;
-
-	else if(cmd_single_dma_output)              dma_command <= S_OUT_SINGLE_8_BIT;
-	else if(cmd_single_4_adpcm_out)             dma_command <= S_OUT_SINGLE_4_BIT;
-	else if(cmd_single_3_adpcm_out)             dma_command <= S_OUT_SINGLE_3_BIT;
-	else if(cmd_single_2_adpcm_out)             dma_command <= S_OUT_SINGLE_2_BIT;
-
-	else if(cmd_single_4_adpcm_out_ref)         dma_command <= S_OUT_SINGLE_4_BIT_REF;
-	else if(cmd_single_3_adpcm_out_ref)         dma_command <= S_OUT_SINGLE_3_BIT_REF;
-	else if(cmd_single_2_adpcm_out_ref)         dma_command <= S_OUT_SINGLE_2_BIT_REF;
-
-	else if(cmd_auto_dma_out)                   dma_command <= S_OUT_AUTO_8_BIT;
-	else if(cmd_auto_4_adpcm_out_ref)           dma_command <= S_OUT_AUTO_4_BIT_REF;
-	else if(cmd_auto_3_adpcm_out_ref)           dma_command <= S_OUT_AUTO_3_BIT_REF;
-	else if(cmd_auto_2_adpcm_out_ref)           dma_command <= S_OUT_AUTO_2_BIT_REF;
-
-	else if(cmd_single_dma_input)               dma_command <= S_IN_SINGLE;
-	else if(cmd_auto_dma_input)                 dma_command <= S_IN_AUTO;
-
-	else if(cmd_high_single_dma_out)            dma_command <= S_OUT_SINGLE_HIGH;
-	else if(cmd_high_auto_dma_out)              dma_command <= S_OUT_AUTO_HIGH;
-
-	else if(cmd_high_single_dma_input)          dma_command <= S_IN_SINGLE_HIGH;
-	else if(cmd_high_auto_dma_input)            dma_command <= S_IN_AUTO_HIGH;
-
-	else if(cmd_new_single_output)              dma_command <= S_OUT_SINGLE_NEW;
-	else if(cmd_new_auto_output)                dma_command <= S_OUT_AUTO_NEW;
-	else if(cmd_new_single_input)               dma_command <= S_IN_SINGLE_NEW;
-	else if(cmd_new_auto_input)                 dma_command <= S_IN_AUTO_NEW;
-
-	else if(dma_single_start || dma_auto_start) dma_command <= S_IDLE;
+	if(!rst_n || sw_reset)                      dcmd_v <= 1'b0;
+	else if(dma_cmd_any)                        dcmd_v <= 1'b1;
+	else if(dma_single_start || dma_auto_start) dcmd_v <= 1'b0;
+	if(dma_cmd_any) begin
+		dcmd_auto <= dma_cmd_au;
+		dcmd_in   <= dma_cmd_in;
+		dcmd_new  <= dma_cmd_new;
+		dcmd_ref  <= dma_cmd_ref;
+		dcmd_type <= {dma_cmd_3b | dma_cmd_2b, dma_cmd_4b | dma_cmd_2b};
+	end
 end
 
 //------------------------------------------------------------------------------ dma
 
-wire dma_single_start = dma_restart_possible && (
-	dma_command == S_OUT_SINGLE_8_BIT || dma_command == S_OUT_SINGLE_4_BIT     || dma_command == S_OUT_SINGLE_3_BIT     || dma_command == S_OUT_SINGLE_2_BIT     ||
-	                                     dma_command == S_OUT_SINGLE_4_BIT_REF || dma_command == S_OUT_SINGLE_3_BIT_REF || dma_command == S_OUT_SINGLE_2_BIT_REF ||
-	dma_command == S_IN_SINGLE ||
-	dma_command == S_OUT_SINGLE_HIGH || dma_command == S_IN_SINGLE_HIGH ||
-	dma_command == S_OUT_SINGLE_NEW  || dma_command == S_IN_SINGLE_NEW
-);
-
-wire dma_auto_start = dma_restart_possible && (
-	dma_command == S_OUT_AUTO_8_BIT || dma_command == S_OUT_AUTO_4_BIT_REF || dma_command == S_OUT_AUTO_3_BIT_REF || dma_command == S_OUT_AUTO_2_BIT_REF ||
-	dma_command == S_IN_AUTO ||
-	dma_command == S_OUT_AUTO_HIGH || dma_command == S_IN_AUTO_HIGH ||
-	dma_command == S_OUT_AUTO_NEW  || dma_command == S_IN_AUTO_NEW
-);
-
-wire dma_new_start = dma_restart_possible && (
-	dma_command == S_OUT_SINGLE_NEW  || dma_command == S_IN_SINGLE_NEW ||
-	dma_command == S_OUT_AUTO_NEW  || dma_command == S_IN_AUTO_NEW
-);
+wire dma_single_start = dma_restart_possible && dcmd_v && !dcmd_auto;
+wire dma_auto_start   = dma_restart_possible && dcmd_v &&  dcmd_auto;
+wire dma_new_start    = dma_restart_possible && dcmd_v &&  dcmd_new;
 
 reg dma_normal_req;
 always @(posedge clk) begin
@@ -647,11 +595,7 @@ reg dma_is_input;
 always @(posedge clk) begin
 	if(!rst_n)                                                                dma_is_input <= 1'b0;
 	else if(sw_reset || highspeed_reset)                                      dma_is_input <= 1'b0;
-	else if((dma_single_start || dma_auto_start) 
-	 && (   dma_command == S_IN_SINGLE      || dma_command == S_IN_AUTO
-	     || dma_command == S_IN_SINGLE_HIGH || dma_command == S_IN_AUTO_HIGH
-	     || dma_command == S_IN_SINGLE_NEW  || dma_command == S_IN_AUTO_NEW)) dma_is_input <= 1'b1;
-	else if(dma_single_start || dma_auto_start)                               dma_is_input <= 1'b0;
+	else if(dma_single_start || dma_auto_start)                               dma_is_input <= dcmd_in;
 end
 
 reg dma_autoinit;
@@ -819,11 +763,7 @@ localparam [1:0] ADPCM_4BIT = 2'd1;
 localparam [1:0] ADPCM_3BIT = 2'd2;
 localparam [1:0] ADPCM_2BIT = 2'd3;
 
-wire adpcm_reference_start = 
-	(dma_single_start || dma_auto_start) && (
-	dma_command == S_OUT_SINGLE_2_BIT_REF || dma_command == S_OUT_SINGLE_3_BIT_REF || dma_command == S_OUT_SINGLE_4_BIT_REF ||
-	dma_command == S_OUT_AUTO_2_BIT_REF   || dma_command == S_OUT_AUTO_3_BIT_REF   || dma_command == S_OUT_AUTO_4_BIT_REF
-);
+wire adpcm_reference_start = (dma_single_start || dma_auto_start) && dcmd_ref;
 
 wire adpcm_output = timer_0_isr && adpcm_wait;
 
@@ -875,19 +815,13 @@ always @(posedge clk) begin
 	else                                                adpcm_active <= 1'b0;
 end
 
-wire [7:0] adpcm_active_value =
-	(adpcm_type == ADPCM_2BIT)?     adpcm_2bit_reference_next :
-	(adpcm_type == ADPCM_3BIT)?     adpcm_3bit_reference_next :
-	                                adpcm_4bit_reference_next;
+wire [7:0] adpcm_active_value = adpcm_reference_next;
 
 reg [1:0] adpcm_type;
 always @(posedge clk) begin
 	if(!rst_n)                                                                                                                                                              adpcm_type <= ADPCM_NONE;
 	else if(sw_reset)                                                                                                                                                       adpcm_type <= ADPCM_NONE;
-	else if((dma_single_start || dma_auto_start) && (dma_command == S_OUT_SINGLE_2_BIT_REF || dma_command == S_OUT_SINGLE_2_BIT || dma_command == S_OUT_AUTO_2_BIT_REF))    adpcm_type <= ADPCM_2BIT;
-	else if((dma_single_start || dma_auto_start) && (dma_command == S_OUT_SINGLE_3_BIT_REF || dma_command == S_OUT_SINGLE_3_BIT || dma_command == S_OUT_AUTO_3_BIT_REF))    adpcm_type <= ADPCM_3BIT;
-	else if((dma_single_start || dma_auto_start) && (dma_command == S_OUT_SINGLE_4_BIT_REF || dma_command == S_OUT_SINGLE_4_BIT || dma_command == S_OUT_AUTO_4_BIT_REF))    adpcm_type <= ADPCM_4BIT;
-	else if((dma_single_start || dma_auto_start))                                                                                                                           adpcm_type <= ADPCM_NONE;
+	else if(dma_single_start || dma_auto_start) adpcm_type <= dcmd_type;
 	else if(dma_finished)                                                                                                                                                   adpcm_type <= ADPCM_NONE;
 end
 
@@ -895,9 +829,7 @@ reg [2:0] adpcm_step;
 always @(posedge clk) begin
 	if(!rst_n)                                          adpcm_step <= 3'd0;
 	else if(sw_reset)                                   adpcm_step <= 3'd0;
-	else if(adpcm_active && adpcm_type == ADPCM_2BIT)   adpcm_step <= adpcm_2bit_step_next;
-	else if(adpcm_active && adpcm_type == ADPCM_3BIT)   adpcm_step <= adpcm_3bit_step_next;
-	else if(adpcm_active && adpcm_type == ADPCM_4BIT)   adpcm_step <= adpcm_4bit_step_next;
+	else if(adpcm_active && adpcm_type != ADPCM_NONE)   adpcm_step <= adpcm_step_next;
 	else if(adpcm_reference_awaiting && dma_output)     adpcm_step <= 3'd0;
 end
 
@@ -905,9 +837,7 @@ reg [7:0] adpcm_reference;
 always @(posedge clk) begin
 	if(!rst_n)                                          adpcm_reference <= 8'd0;
 	else if(sw_reset)                                   adpcm_reference <= 8'd0;
-	else if(adpcm_active && adpcm_type == ADPCM_2BIT)   adpcm_reference <= adpcm_2bit_reference_next;
-	else if(adpcm_active && adpcm_type == ADPCM_3BIT)   adpcm_reference <= adpcm_3bit_reference_next;
-	else if(adpcm_active && adpcm_type == ADPCM_4BIT)   adpcm_reference <= adpcm_4bit_reference_next;
+	else if(adpcm_active && adpcm_type != ADPCM_NONE)   adpcm_reference <= adpcm_reference_next;
 	else if(adpcm_reference_awaiting && dma_output)     adpcm_reference <= dma_readdata[7:0];
 end
 
@@ -923,18 +853,8 @@ wire [7:0] adpcm_2bit_reference_adjust =
 	(adpcm_step[2:0] == 3'd4)?      { 3'd0, adpcm_2bit_sample[0], 4'b1000 } :
 	                                { 2'd0, adpcm_2bit_sample[0], 5'b10000 }; //adpcm_step[2:0] == 3'd5
 
-wire [8:0] adpcm_2bit_reference_sum = adpcm_reference + adpcm_2bit_reference_adjust;
-wire [8:0] adpcm_2bit_reference_sub = adpcm_reference - adpcm_2bit_reference_adjust;
-
-wire [7:0] adpcm_2bit_reference_next =
-	(adpcm_2bit_sample[1] && adpcm_2bit_reference_sub[8])?  8'd0 :
-	(adpcm_2bit_sample[1])?                                 adpcm_2bit_reference_sub[7:0] :
-	(adpcm_2bit_reference_sum[8])?                          8'd255 :
-	                                                        adpcm_2bit_reference_sum[7:0];
-wire [2:0] adpcm_2bit_step_next =
-	(adpcm_step < 3'd5 && adpcm_2bit_sample[0] == 1'b1)?    adpcm_step + 3'd1 :
-	(adpcm_step > 3'd0 && adpcm_2bit_sample[0] == 1'b0)?    adpcm_step - 3'd1 :
-	                                                        adpcm_step;
+wire adpcm_2bit_up = adpcm_step < 3'd5 && adpcm_2bit_sample[0];
+wire adpcm_2bit_dn = !adpcm_2bit_sample[0];
 
 //------------------------------------------------------------------------------ adpcm 3 bit
 
@@ -950,18 +870,8 @@ wire [7:0] adpcm_3bit_reference_adjust =
 	(adpcm_step[2:0] == 3'd4 && adpcm_3bit_sample == 3'd2)?     8'd25 :
 	                                                            8'd35;
 
-wire [8:0] adpcm_3bit_reference_sum = adpcm_reference + adpcm_3bit_reference_adjust;
-wire [8:0] adpcm_3bit_reference_sub = adpcm_reference - adpcm_3bit_reference_adjust;
-
-wire [7:0] adpcm_3bit_reference_next =
-	(adpcm_3bit_sample[2] && adpcm_3bit_reference_sub[8])?  8'd0 :
-	(adpcm_3bit_sample[2])?                                 adpcm_3bit_reference_sub[7:0] :
-	(adpcm_3bit_reference_sum[8])?                          8'd255 :
-	                                                        adpcm_3bit_reference_sum[7:0];
-wire [2:0] adpcm_3bit_step_next =
-	(adpcm_step < 3'd4 && adpcm_3bit_sample[1:0] == 2'b11)? adpcm_step + 3'd1 :
-	(adpcm_step > 3'd0 && adpcm_3bit_sample[1:0] == 2'b00)? adpcm_step - 3'd1 :
-	                                                        adpcm_step;
+wire adpcm_3bit_up = adpcm_step < 3'd4 && adpcm_3bit_sample[1:0] == 2'b11;
+wire adpcm_3bit_dn = adpcm_3bit_sample[1:0] == 2'b00;
 
 //------------------------------------------------------------------------------ adpcm 4 bit
 
@@ -973,18 +883,21 @@ wire [7:0] adpcm_4bit_reference_adjust =
 	(adpcm_step[2:0] == 3'd2)?      { 3'd0, adpcm_4bit_sample[2:0], 2'b10 } :
 	                                { 2'd0, adpcm_4bit_sample[2:0], 3'b100 }; //adpcm_step[2:0] == 3'd3
 
-wire [8:0] adpcm_4bit_reference_sum = adpcm_reference + adpcm_4bit_reference_adjust;
-wire [8:0] adpcm_4bit_reference_sub = adpcm_reference - adpcm_4bit_reference_adjust;
+wire adpcm_4bit_up = adpcm_step < 3'd3 && adpcm_4bit_sample[2:0] >= 3'd5;
+wire adpcm_4bit_dn = adpcm_4bit_sample[2:0] == 3'd0;
 
-wire [7:0] adpcm_4bit_reference_next =
-	(adpcm_4bit_sample[3] && adpcm_4bit_reference_sub[8])?  8'd0 :
-	(adpcm_4bit_sample[3])?                                 adpcm_4bit_reference_sub[7:0] :
-	(adpcm_4bit_reference_sum[8])?                          8'd255 :
-	                                                        adpcm_4bit_reference_sum[7:0];
-wire [2:0] adpcm_4bit_step_next =
-	(adpcm_step < 3'd3 && adpcm_4bit_sample[2:0] >= 3'd5)?  adpcm_step + 3'd1 :
-	(adpcm_step > 3'd0 && adpcm_4bit_sample[2:0] == 3'd0)?  adpcm_step - 3'd1 :
-	                                                        adpcm_step;
+//------------------------------------------------------------------------------ adpcm: the next reference and step
+
+// P2i Lab (adp1, space only, 2026-12-31): one adder for the three decoders; the sign is the top bit of the sample in all of them
+wire       adpcm_neg    = adpcm_sample[7];
+wire [7:0] adpcm_adjust = (adpcm_type == ADPCM_2BIT) ? adpcm_2bit_reference_adjust :
+                          (adpcm_type == ADPCM_3BIT) ? adpcm_3bit_reference_adjust :
+                                                       adpcm_4bit_reference_adjust;
+wire [8:0] adpcm_reference_sum  = {1'b0, adpcm_reference} + ({1'b0, adpcm_adjust} ^ {9{adpcm_neg}}) + {8'd0, adpcm_neg};
+wire [7:0] adpcm_reference_next = adpcm_reference_sum[8] ? {8{~adpcm_neg}} : adpcm_reference_sum[7:0];
+wire       adpcm_up = (adpcm_type == ADPCM_2BIT) ? adpcm_2bit_up : (adpcm_type == ADPCM_3BIT) ? adpcm_3bit_up : adpcm_4bit_up;
+wire       adpcm_dn = ((adpcm_type == ADPCM_2BIT) ? adpcm_2bit_dn : (adpcm_type == ADPCM_3BIT) ? adpcm_3bit_dn : adpcm_4bit_dn) && adpcm_step != 3'd0;
+wire [2:0] adpcm_step_next = adpcm_step + {2'd0, adpcm_up} - {2'd0, adpcm_dn};
 
 //------------------------------------------------------------------------------
 

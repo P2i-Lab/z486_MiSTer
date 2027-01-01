@@ -99,484 +99,182 @@ module dma
 	input      [15:0]   dma_7_writedata
 );
 
-wire master_read  = io_read  & io_master_cs;
-wire master_write = io_write & io_master_cs;
-wire slave_read   = io_read  & io_slave_cs;
-wire slave_write  = io_write & io_slave_cs;
-wire page_write   = io_write & io_page_cs;
+// P2i Lab (dma1, space only, 2026-12-31): one transfer engine for both 8237s (they never worked at the same time: the grant below looked at
+// both), and the channels' registers in four memory blocks instead of 700 registers with their choices:
+//   cur : 16 words {controller, channel, 0 = address / 1 = count}: the current ones
+//   bas : the same places: the base ones; and 16 words {page register 80h..8Fh}: the page, and beside a channel's page its mode
+// Port a: the program. Port b: the engine, five clocks a transfer from its grant on:
+//   0 the address and the page with the mode are read, 1 they stand at the outputs; the count is read, 2 the count goes back, counted or
+//   reloaded, 3 the address is read again, 4 it goes back, counted or reloaded
+// The bus sees the same clocks as before. A reset leaves the memories as they are (as in the real chips, only the masks are set).
 
-assign io_readdata = io_master_cs ? mas_readdata : io_slave_cs ? sla_readdata : pag_readdata;
+wire       reg_cs    = io_master_cs | io_slave_cs;
+wire [3:0] ra        = io_master_cs ? io_address[4:1] : io_address[3:0];
+wire       reg_write = io_write & reg_cs;
+wire       page_write= io_write & io_page_cs & ~reg_cs;
+wire [1:0] ctl       = {io_master_cs, io_slave_cs & ~io_master_cs};      // which of the two
+wire       clear     = reg_write && ra == 4'hD;                          // master clear
 
-//------------------------------------------------------------------------------
+function [2:0] page_code(input [1:0] ch);                                // the page register of a channel: 7, 3, 1, 2 (+ 8: the master's)
+	page_code = (ch == 2'd0) ? 3'd7 : (ch == 2'd1) ? 3'd3 : (ch == 2'd2) ? 3'd1 : 3'd2;
+endfunction
 
-reg [7:0] pag_readdata;
+//------------------------------------------------------------------------------ the memories
+
+reg   [2:0] st;             // 0 idle, 1 granted, 2 a read waits to be taken, 3 for its data, 4 done, 5 -, 6 a write waits to be taken, 7 verify
+reg   [2:0] rs;             // the engine's clocks 1..4 with its registers
+reg   [2:0] act;            // the granted channel
+reg   [1:0] flip_flop;
+reg         md_auto, md_dec;
+reg         tc_r;           // this transfer is the last one
+wire        gnt_v;
+wire  [2:0] gnt;
+
+wire        a_reg    = reg_write & ~ra[3];
+wire  [3:0] a_word   = {io_master_cs, ra[2:0]};
+wire        a_ff     = |(flip_flop & ctl);
+wire        a_mode   = reg_write && ra == 4'hB;
+wire  [4:0] a_bas    = io_page_cs & ~reg_cs ? {1'b1, io_address[3:0]} : ra[3] ? {1'b1, io_master_cs, page_code(io_writedata[1:0])} : {1'b0, a_word};
+wire [15:0] cur_qa, bas_qa, cur_qb, bas_qb;
+
+wire  [3:0] b_cur    = (rs == 3'd0) ? {gnt, 1'b0} : {act, rs == 3'd1 || rs == 3'd2};
+wire  [4:0] b_bas    = (rs == 3'd0) ? {1'b1, gnt[2], page_code(gnt[1:0])} : {1'b0, b_cur};
+wire        b_hit    = a_reg && a_word == b_cur;                         // the program writes the same word: its value stays
+reg         b_hit_r;
+always @(posedge clk) b_hit_r <= b_hit;
+
+wire        b_cnt    = rs == 3'd2;
+wire [16:0] b_next   = {1'b0, cur_qb} + {1'b0, {15{b_cnt | md_dec}}, 1'b1};      // + 1 or - 1
+wire        b_zero   = b_cnt & ~b_next[16];                              // the count was 0
+wire [15:0] b_data   = ((b_cnt ? b_zero : tc_r) & md_auto) ? bas_qb : b_next[15:0];
+wire        b_write  = (rs == 3'd2 || rs == 3'd4) && !b_hit && !b_hit_r;
+
+dpram #(4, 8) cur_lo (.clock(clk), .address_a(a_word), .wren_a(a_reg & ~a_ff), .data_a(io_writedata), .q_a(cur_qa[7:0]),  .address_b(b_cur), .wren_b(b_write), .data_b(b_data[7:0]),  .q_b(cur_qb[7:0]));
+dpram #(4, 8) cur_hi (.clock(clk), .address_a(a_word), .wren_a(a_reg &  a_ff), .data_a(io_writedata), .q_a(cur_qa[15:8]), .address_b(b_cur), .wren_b(b_write), .data_b(b_data[15:8]), .q_b(cur_qb[15:8]));
+dpram #(5, 8) bas_lo (.clock(clk), .address_a(a_bas), .wren_a((a_reg & ~a_ff) | page_write), .data_a(io_writedata), .q_a(bas_qa[7:0]),  .address_b(b_bas), .wren_b(1'b0), .data_b(8'd0), .q_b(bas_qb[7:0]));
+dpram #(5, 8) bas_hi (.clock(clk), .address_a(a_bas), .wren_a((a_reg &  a_ff) | a_mode),     .data_a(io_writedata), .q_a(bas_qa[15:8]), .address_b(b_bas), .wren_b(1'b0), .data_b(8'd0), .q_b(bas_qb[15:8]));
+
+//------------------------------------------------------------------------------ the program's reads
+
+reg        read_last;
+wire       read_valid = io_read & reg_cs & ~read_last;
 always @(posedge clk) begin
-	case(io_address[3:0])
-			4'h1: pag_readdata <= sla_page[2];
-			4'h2: pag_readdata <= sla_page[3];
-			4'h3: pag_readdata <= sla_page[1];
-			4'h7: pag_readdata <= sla_page[0];
-			4'h9: pag_readdata <= mas_page[2];
-			4'hA: pag_readdata <= mas_page[3];
-			4'hB: pag_readdata <= mas_page[1];
-			4'hF: pag_readdata <= mas_page[0];
-
-			4'h4: pag_readdata <= pag_extra[0];
-			4'h5: pag_readdata <= pag_extra[1];
-			4'h6: pag_readdata <= pag_extra[2];
-			4'h8: pag_readdata <= pag_extra[3];
-			4'hC: pag_readdata <= pag_extra[4];
-			4'hD: pag_readdata <= pag_extra[5];
-			4'hE: pag_readdata <= pag_extra[6];
-		default: pag_readdata <= 'x;
-	endcase
+	if(~rst_n | read_last) read_last <= 0;
+	else                   read_last <= io_read & reg_cs;
 end
 
-reg [7:0] sla_page[4];
-reg [7:0] mas_page[4];
-reg [7:0] pag_extra[7]; // nand2mario: keep extra values as AT BIOS checks 81-8E returns same value as written
+reg  [7:0] pending, mask, terminated;
+reg  [1:0] disabled;
+reg        rd_hi, rd_reg;
+reg  [7:0] rd_status;
+always @(posedge clk) begin
+	if(read_valid) begin
+		rd_hi     <= a_ff;
+		rd_reg    <= ~ra[3];
+		rd_status <= (ra == 4'h8) ? (io_master_cs ? {pending[7:4], terminated[7:4]} : {pending[3:0], terminated[3:0]}) :
+		             (ra == 4'hF) ? {4'hF, io_master_cs ? mask[7:4] : mask[3:0]} : 8'd0;     // (temp reg: 0)
+	end
+end
+assign io_readdata = ~reg_cs ? bas_qa[7:0] : ~rd_reg ? rd_status : rd_hi ? cur_qa[15:8] : cur_qa[7:0];
+
+//------------------------------------------------------------------------------ the commands
+
+wire [7:0] cmd_ch   = {{4{ctl[1]}}, {4{ctl[0]}}};                        // the controller's four channels
+wire [7:0] cmd_bit  = cmd_ch & {2{4'b0001 << io_writedata[1:0]}};        //   the one of the command
+wire [7:0] tc       = (st == 3'd4 && tc_r) ? (8'd1 << act) : 8'd0;
+wire [7:0] dev_req  = {dma_7_req, dma_6_req, dma_5_req, 1'b0, dma_3_req, dma_2_req, dma_1_req, dma_0_req};
 
 always @(posedge clk) begin
 	if(~rst_n) begin
-		sla_page[0] <= 0; sla_page[1] <= 0; sla_page[2] <= 0; sla_page[3] <= 0;
-		mas_page[0] <= 0; mas_page[1] <= 0; mas_page[2] <= 0; mas_page[3] <= 0;
-		// pag_extra   <= 0;
-	end
-	else if(page_write) begin
-		case(io_address[3:0])
-				4'h1: sla_page[2] <= io_writedata;
-				4'h2: sla_page[3] <= io_writedata;
-				4'h3: sla_page[1] <= io_writedata;
-				4'h7: sla_page[0] <= io_writedata;
-				4'h9: mas_page[2] <= io_writedata;
-				4'hA: mas_page[3] <= io_writedata;
-				4'hB: mas_page[1] <= io_writedata;
-				4'hF: mas_page[0] <= io_writedata;
+		flip_flop  <= 0;
+		disabled   <= 0;
+		pending    <= 0;
+		mask       <= 8'hFF;
+		terminated <= 0;
+	end else begin
+		if(reg_write && (ra == 4'hC || ra == 4'hD))   flip_flop <= flip_flop & ~ctl;
+		else if((read_valid | reg_write) && ~ra[3])   flip_flop <= flip_flop ^ ctl;
 
-				4'h4: pag_extra[0] <= io_writedata;
-				4'h5: pag_extra[1] <= io_writedata;
-				4'h6: pag_extra[2] <= io_writedata;
-				4'h8: pag_extra[3] <= io_writedata;
-				4'hC: pag_extra[4] <= io_writedata;
-				4'hD: pag_extra[5] <= io_writedata;
-				4'hE: pag_extra[6] <= io_writedata;
-			default: ;
-		endcase
+		if(clear)                                     disabled <= disabled & ~ctl;
+		else if(reg_write && ra == 4'h8)              disabled <= (disabled & ~ctl) | (ctl & {2{io_writedata[2]}});
+
+		pending <= dev_req;                                                  // (a software request lasts one clock: one transfer)
+		if(reg_write && ra == 4'h9)                   pending <= (dev_req & ~cmd_ch) | (io_writedata[2] ? (pending & cmd_ch) | cmd_bit : pending & cmd_ch & ~cmd_bit);
+		if(clear)                                     pending <= dev_req & ~cmd_ch;
+
+		mask <= mask | (tc & ~{8{md_auto}});
+		if(reg_write && (ra == 4'hA || ra >= 4'hD))
+			mask <= ((ra == 4'hD) ? mask | cmd_ch : (ra == 4'hE) ? mask & ~cmd_ch : (ra == 4'hF) ? (mask & ~cmd_ch) | (cmd_ch & {2{io_writedata[3:0]}}) :
+			         io_writedata[2] ? mask | cmd_bit : mask & ~cmd_bit) | (tc & ~{8{md_auto}} & ~cmd_ch);
+
+		terminated <= terminated | tc;
+		if(clear || (read_valid && ra == 4'h8))       terminated <= (terminated | tc) & ~cmd_ch;
 	end
 end
 
-//------------------------------------------------------------------------------
+//------------------------------------------------------------------------------ the grant and the engine
 
-wire [15:0] dma_sla_address;
-wire        dma_sla_write;
-wire [15:0] dma_sla_writedata;
-wire        dma_sla_read;
-wire  [3:0] sla_req;
-wire  [3:0] sla_busy;
-wire        sla_disabled;
-wire  [7:0] sla_readdata;
-
-i8237 dma_sla
-(
-	.clk(clk),
-	.rst_n(rst_n),
-
-	.address(io_address[3:0]),
-	.write(slave_write),
-	.writedata(io_writedata),
-	.read(slave_read),
-	.readdata(sla_readdata),
-
-	.dma_address(dma_sla_address),
-	.dma_write(dma_sla_write),
-	.dma_writedata(dma_sla_writedata),
-	.dma_read(dma_sla_read),
-	.dma_readdata(mem_readdata),
-	.dma_readdatavalid(mem_readdatavalid),
-	.dma_waitrequest(mem_waitrequest),
-
-	.ch0_req(dma_0_req),
-	.ch0_ack(dma_0_ack),
-	.ch0_writedata(dma_0_writedata),
-	.ch0_readdata(dma_0_readdata),
-	.ch0_tc(dma_0_tc),
-
-	.ch1_req(dma_1_req),
-	.ch1_ack(dma_1_ack),
-	.ch1_writedata(dma_1_writedata),
-	.ch1_readdata(dma_1_readdata),
-	.ch1_tc(dma_1_tc),
-
-	.ch2_req(dma_2_req),
-	.ch2_ack(dma_2_ack),
-	.ch2_writedata(dma_2_writedata),
-	.ch2_readdata(dma_2_readdata),
-	.ch2_tc(dma_2_tc),
-
-	.ch3_req(dma_3_req),
-	.ch3_ack(dma_3_ack),
-	.ch3_writedata(dma_3_writedata),
-	.ch3_readdata(dma_3_readdata),
-	.ch3_tc(dma_3_tc),
-
-	.req(sla_req),
-	.ch_req(ch_req[3:0]),
-	.busy(sla_busy),
-	.disabled(sla_disabled)
-);
-
-wire [15:0] dma_mas_address;
-wire        dma_mas_write;
-wire [15:0] dma_mas_writedata;
-wire        dma_mas_read;
-wire  [3:0] mas_req;
-wire  [3:0] mas_busy;
-wire        mas_disabled;
-wire  [3:0] mas_mask;
-wire  [7:0] mas_readdata;
-
-i8237 dma_mas
-(
-	.clk(clk),
-	.rst_n(rst_n),
-
-	.address(io_address[4:1]),
-	.write(master_write),
-	.writedata(io_writedata),
-	.read(master_read),
-	.readdata(mas_readdata),
-
-	.dma_address(dma_mas_address),
-	.dma_write(dma_mas_write),
-	.dma_writedata(dma_mas_writedata),
-	.dma_read(dma_mas_read),
-	.dma_readdata(mem_readdata),
-	.dma_readdatavalid(mem_readdatavalid),
-	.dma_waitrequest(mem_waitrequest),
-
-	.ch1_req(dma_5_req),
-	.ch1_ack(dma_5_ack),
-	.ch1_writedata(dma_5_writedata),
-	.ch1_readdata(dma_5_readdata),
-	.ch1_tc(dma_5_tc),
-
-	.ch2_req(dma_6_req),
-	.ch2_ack(dma_6_ack),
-	.ch2_writedata(dma_6_writedata),
-	.ch2_readdata(dma_6_readdata),
-	.ch2_tc(dma_6_tc),
-
-	.ch3_req(dma_7_req),
-	.ch3_ack(dma_7_ack),
-	.ch3_writedata(dma_7_writedata),
-	.ch3_readdata(dma_7_readdata),
-	.ch3_tc(dma_7_tc),
-
-	.req(mas_req),
-	.ch_req(ch_req[7:4]),
-	.busy(mas_busy),
-	.disabled(mas_disabled),
-	.mask(mas_mask)
-);
+wire       mas_mute = disabled[1];
+wire       sla_mute = disabled[0] | disabled[1] | mask[4];
+wire [7:0] elig     = pending & ~mask & {{3{~mas_mute}}, 1'b0, {4{~sla_mute}}};
+assign     gnt      = elig[0] ? 3'd0 : elig[1] ? 3'd1 : elig[2] ? 3'd2 : elig[3] ? 3'd3 : elig[5] ? 3'd5 : elig[6] ? 3'd6 : 3'd7;
+assign     gnt_v    = |elig && st == 3'd0 && rs == 3'd0 && !(clear && ctl[gnt[2]]);
+wire [1:0] md_xfer  = bas_qb[11:10];                                     // the mode's transfer type, in clock 1
 
 always @(posedge clk) begin
-	if(mas_busy) begin
-		mem_address[16:0] <= {dma_mas_address, 1'b0};
-		if(mas_busy[3]) mem_address[23:17] <= mas_page[3][7:1];
-		if(mas_busy[2]) mem_address[23:17] <= mas_page[2][7:1];
-		if(mas_busy[1]) mem_address[23:17] <= mas_page[1][7:1];
-		mem_16bit     <= 1;
-		mem_write     <= dma_mas_write;
-		mem_read      <= dma_mas_read;
-		mem_writedata <= dma_mas_writedata;
+	if(~rst_n)            rs <= 0;
+	else if(rs == 3'd0)   rs <= {2'd0, gnt_v};
+	else if(rs == 3'd4)   rs <= 0;
+	else                  rs <= rs + 3'd1;
+
+	if(~rst_n | (clear && ctl[act[2]] && st != 3'd0)) st <= 0;
+	else case(st)
+		3'd0: if(gnt_v)              st <= 3'd1;
+		3'd1:                        st <= (md_xfer == 2'd2) ? 3'd2 : (md_xfer == 2'd1) ? 3'd6 : 3'd7;
+		3'd2: if(~mem_waitrequest)   st <= 3'd3;
+		3'd3: if(mem_readdatavalid)  st <= 3'd4;
+		3'd6: if(~mem_waitrequest)   st <= 3'd4;
+		3'd7:                        st <= 3'd4;
+		3'd4:                        st <= 3'd5;
+		default:                     st <= 3'd0;
+	endcase
+
+	if(st == 3'd0) act <= gnt;
+
+	if(rs == 3'd1) begin
+		md_auto       <= bas_qb[12];
+		md_dec        <= bas_qb[13];
+		mem_address   <= act[2] ? {bas_qb[7:1], cur_qb, 1'b0} : {bas_qb[7:0], cur_qb};
+		mem_16bit     <= act[2];
+		mem_writedata <= (act == 3'd0) ? {8'd0, dma_0_writedata} : (act == 3'd1) ? {8'd0, dma_1_writedata} : (act == 3'd2) ? {8'd0, dma_2_writedata} :
+		                 (act == 3'd3) ? {8'd0, dma_3_writedata} : (act == 3'd5) ? dma_5_writedata : (act == 3'd6) ? dma_6_writedata : dma_7_writedata;
 	end
-	else if(sla_busy) begin
-		mem_address[15:0] <= dma_sla_address;
-		if(sla_busy[3]) mem_address[23:16] <= sla_page[3];
-		if(sla_busy[2]) mem_address[23:16] <= sla_page[2];
-		if(sla_busy[1]) mem_address[23:16] <= sla_page[1];
-		if(sla_busy[0]) mem_address[23:16] <= sla_page[0];
-		mem_16bit     <= 0;
-		mem_write     <= dma_sla_write;
-		mem_read      <= dma_sla_read;
-		mem_writedata <= dma_sla_writedata;
-	end
-	else begin
-		mem_write <= 0;
-		mem_read  <= 0;
-	end
+	if(rs == 3'd2) tc_r <= b_zero;
+
+	mem_read  <= st == 3'd2;
+	mem_write <= st == 3'd6;
 end
 
-wire sla_mute = sla_disabled | mas_disabled | mas_mask[0];
-wire mas_mute = mas_disabled;
+//------------------------------------------------------------------------------ the devices
 
-wire [7:0] ch_req =
-	sla_busy || mas_busy   ? 8'b00000000 :
-	sla_req[0] & ~sla_mute ? 8'b00000001 :
-	sla_req[1] & ~sla_mute ? 8'b00000010 :
-	sla_req[2] & ~sla_mute ? 8'b00000100 :
-	sla_req[3] & ~sla_mute ? 8'b00001000 :
-   mas_req[1] & ~mas_mute ? 8'b00100000 :
-   mas_req[2] & ~mas_mute ? 8'b01000000 :
-   mas_req[3] & ~mas_mute ? 8'b10000000 :
-				                8'b00000000;
-
-endmodule
-
-/////////////////////////////////////////////////////////////////////////////////////////////////////////
-
-module i8237
-(
-	input             clk,
-	input             rst_n,
-
-	input       [3:0] address,
-	input             write,
-	input       [7:0] writedata,
-	input             read,
-	output reg  [7:0] readdata,
-
-	output reg [15:0] dma_address,
-	output reg        dma_write,
-	output reg [15:0] dma_writedata,
-	output reg        dma_read,
-	input      [15:0] dma_readdata,
-	input             dma_readdatavalid,
-	input             dma_waitrequest,
-
-	input             ch0_req,
-	output            ch0_ack,
-	input      [15:0] ch0_writedata,
-	output     [15:0] ch0_readdata,
-	output reg        ch0_tc,
-
-	input             ch1_req,
-	output            ch1_ack,
-	input      [15:0] ch1_writedata,
-	output     [15:0] ch1_readdata,
-	output reg        ch1_tc,
-
-	input             ch2_req,
-	output            ch2_ack,
-	input      [15:0] ch2_writedata,
-	output     [15:0] ch2_readdata,
-	output reg        ch2_tc,
-
-	input             ch3_req,
-	output            ch3_ack,
-	input      [15:0] ch3_writedata,
-	output     [15:0] ch3_readdata,
-	output reg        ch3_tc,
-
-	output      [3:0] req,
-	input       [3:0] ch_req,
-	output      [3:0] busy,
-	output reg        disabled,
-	output reg  [3:0] mask
-);
-
-// The system grants one channel at a time (ch_req is one-hot and only
-// asserted while no channel is busy), so the four channels share one
-// transfer engine and one address/count datapath. Each channel keeps its
-// programmed registers.
-
-reg flip_flop;
-wire reset = write && address == 4'hD;  // master clear
-
-// Per-channel registers
-reg [15:0] base_address    [4];
-reg [15:0] current_address [4];
-reg [15:0] base_counter    [4];
-reg [15:0] current_counter [4];
-reg  [3:0] dec;
-reg  [3:0] auto;
-reg  [1:0] transfer [4];
-
-// Transfer engine
-reg  [2:0] state;
-reg  [1:0] active;          // Granted channel.
-reg        ack_r;
 reg [15:0] ack_data;
+always @(posedge clk) if(st == 3'd3 && mem_readdatavalid) ack_data <= mem_readdata;
 
-wire [15:0] act_address = current_address[active];
-wire [15:0] act_counter = current_counter[active];
-wire [15:0] act_address_next = dec[active] ? act_address - 1'd1 : act_address + 1'd1;
-wire        update = state == 4;
-wire        act_tc = update && !act_counter;
-wire  [3:0] act_onehot = 4'b0001 << active;
-wire  [3:0] tc = act_tc ? act_onehot : 4'b0000;
-wire [15:0] req_data = (active == 2'd0) ? ch0_writedata :
-                       (active == 2'd1) ? ch1_writedata :
-                       (active == 2'd2) ? ch2_writedata : ch3_writedata;
+wire [7:0] ack = (st == 3'd4) ? (8'd1 << act) : 8'd0;
+reg  [7:0] tc_o;
+always @(posedge clk) tc_o <= tc;
 
-assign busy = (state != 3'd0) ? act_onehot : 4'b0000;
-assign {ch3_ack, ch2_ack, ch1_ack, ch0_ack} = ack_r ? act_onehot : 4'b0000;
-assign ch0_readdata = ack_data;
-assign ch1_readdata = ack_data;
-assign ch2_readdata = ack_data;
-assign ch3_readdata = ack_data;
-always @(posedge clk) {ch3_tc, ch2_tc, ch1_tc, ch0_tc} <= tc;
-
-always @(posedge clk) begin
-	if(~rst_n | reset)                                state <= 0;
-
-	else if(state == 0 && |ch_req) begin
-		state <= 1;
-		active <= ch_req[0] ? 2'd0 : ch_req[1] ? 2'd1 : ch_req[2] ? 2'd2 : 2'd3;
-	end
-
-	else if(state == 1 && transfer[active] == 2)      state <= 2;
-	else if(state == 2 && ~dma_waitrequest)           state <= 3;
-	else if(state == 3 && dma_readdatavalid)          state <= 4;
-
-	else if(state == 4)                               state <= 5;
-	else if(state == 5)                               state <= 0;
-
-	else if(state == 1 && transfer[active] == 1)      state <= 6;
-	else if(state == 6 && ~dma_waitrequest)           state <= 4;
-
-	else if(state == 1)                               state <= 7;
-	else if(state == 7)                               state <= 4;
-end
-
-always @(posedge clk) begin
-	if(~rst_n)                               ack_r <= 0;
-	else if(state == 3 && dma_readdatavalid) ack_r <= 1;
-	else if(state == 6 && ~dma_waitrequest)  ack_r <= 1;
-	else if(state == 7)                      ack_r <= 1;
-	else                                     ack_r <= 0;
-end
-
-always @(posedge clk) begin
-	if(!state)                               dma_address <= 0;
-	else if(state == 1)                      dma_address <= act_address;
-end
-
-always @(posedge clk) begin
-	if(!state)                                    dma_read <= 0;
-	else if(state == 1 && transfer[active] == 2)  dma_read <= 1;
-	else if(state == 2 && ~dma_waitrequest)       dma_read <= 0;
-end
-
-always @(posedge clk) begin
-	if(!state)                                    dma_write <= 0;
-	else if(state == 1 && transfer[active] == 1)  dma_write <= 1;
-	else if(state == 6 && ~dma_waitrequest)       dma_write <= 0;
-end
-
-always @(posedge clk) begin
-	if(!state)                                    dma_writedata <= 0;
-	else if(state == 1 && transfer[active] == 1)  dma_writedata <= req_data;
-end
-
-always @(posedge clk) begin
-	if(state == 3 && dma_readdatavalid)      ack_data <= dma_readdata;
-end
-
-// Programmed registers: a CPU write to a channel takes priority over its
-// autoinitialize reload and the engine's update.
-integer c;
-always @(posedge clk) begin
-	for (c = 0; c < 4; c = c + 1) begin
-		if(~rst_n) begin
-			base_address[c] <= 0;
-			current_address[c] <= 0;
-			base_counter[c] <= 0;
-			current_counter[c] <= 0;
-			dec[c] <= 0;
-			auto[c] <= 0;
-			transfer[c] <= 0;
-		end else begin
-			if(write && address == c*2) begin
-				if (flip_flop) begin
-					base_address[c][15:8] <= writedata;
-					current_address[c][15:8] <= writedata;
-				end else begin
-					base_address[c][7:0] <= writedata;
-					current_address[c][7:0] <= writedata;
-				end
-			end
-			else if(tc[c] && auto[c])            current_address[c] <= base_address[c];
-			else if(update && active == c)       current_address[c] <= act_address_next;
-
-			if(write && address == c*2+1) begin
-				if (flip_flop) begin
-					base_counter[c][15:8] <= writedata;
-					current_counter[c][15:8] <= writedata;
-				end else begin
-					base_counter[c][7:0] <= writedata;
-					current_counter[c][7:0] <= writedata;
-				end
-			end
-			else if(tc[c] && auto[c])            current_counter[c] <= base_counter[c];
-			else if(update && active == c)       current_counter[c] <= act_counter - 1'd1;
-
-			if(write && address == 11 && writedata[1:0] == c) begin
-				dec[c] <= writedata[5];
-				auto[c] <= writedata[4];
-				transfer[c] <= writedata[3:2];
-			end
-		end
-	end
-end
-
-reg read_last;
-always @(posedge clk) begin
-	if(~rst_n)         read_last <= 0;
-	else if(read_last) read_last <= 0;
-	else               read_last <= read;
-end
-wire read_valid = read && ~read_last;
-
-wire [15:0] sel_address = current_address[address[2:1]];
-wire [15:0] sel_counter = current_counter[address[2:1]];
-always @(posedge clk) begin
-	if(read_valid) readdata <=
-							(~address[3] & ~address[0]) ? (flip_flop ? sel_address[15:8] : sel_address[7:0]) :
-							(~address[3])               ? (flip_flop ? sel_counter[15:8] : sel_counter[7:0]) :
-							(address == 4'h8)           ? {pending, terminated} :
-							(address == 4'hF)           ? {4'hF, mask} :
-														  8'd0; //temp reg
-end
-
-always @(posedge clk) begin
-	if(~rst_n | reset)                            flip_flop <= 0;
-	else if(write && address == 12)               flip_flop <= 0;
-	else if((read_valid || write) && ~address[3]) flip_flop <= ~flip_flop;
-end
-
-always @(posedge clk) begin
-	if(~rst_n | reset)                disabled <= 0;
-	else if(write && address == 4'h8) disabled <= writedata[2];
-end
-
-wire [3:0] writedata_bits = (4'b0001 << writedata[1:0]);
-wire [3:0] pending_next   = {ch3_req, ch2_req, ch1_req, ch0_req };
-
-reg [3:0] pending;
-always @(posedge clk) begin
-	if(~rst_n | reset)                              pending <= 0;
-	else if(write && address == 9 &&  writedata[2]) pending <= pending | writedata_bits;
-	else if(write && address == 9 && ~writedata[2]) pending <= pending & ~(writedata_bits);
-	else                                            pending <= pending_next;
-end
-
-always @(posedge clk) begin
-	if(~rst_n | reset)                                 mask <= 4'hF;
-	else if(write && address == 4'hE)                  mask <= 4'h0;
-	else if(write && address == 4'hF)                  mask <= writedata[3:0];
-	else if(write && address == 4'hA &&  writedata[2]) mask <= mask | writedata_bits;
-	else if(write && address == 4'hA && ~writedata[2]) mask <= mask & ~(writedata_bits);
-	else                                               mask <= mask | (tc & ~auto);
-end
-
-reg [3:0] terminated;
-always @(posedge clk) begin
-	if(~rst_n | reset)                     terminated <= 4'h0;
-	else if(read_valid && address == 4'h8) terminated <= 4'd0;
-	else                                   terminated <= terminated | tc;
-end
-
-assign req = pending & ~mask;
+assign {dma_7_ack, dma_6_ack, dma_5_ack} = ack[7:5];
+assign {dma_3_ack, dma_2_ack, dma_1_ack, dma_0_ack} = ack[3:0];
+assign {dma_7_tc, dma_6_tc, dma_5_tc} = tc_o[7:5];
+assign {dma_3_tc, dma_2_tc, dma_1_tc, dma_0_tc} = tc_o[3:0];
+assign dma_0_readdata = ack_data[7:0];
+assign dma_1_readdata = ack_data[7:0];
+assign dma_2_readdata = ack_data[7:0];
+assign dma_3_readdata = ack_data[7:0];
+assign dma_5_readdata = ack_data;
+assign dma_6_readdata = ack_data;
+assign dma_7_readdata = ack_data;
 
 endmodule
+
