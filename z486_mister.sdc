@@ -1,11 +1,9 @@
 derive_pll_clocks
 derive_clock_uncertainty
 
-# Reset/control-release paths are intentionally asynchronous.
-# Cut them so TimeQuest reports real datapaths.
-set_false_path -from [get_registers {*cpu_reset_n*}]
-set_false_path -from [get_registers {*reset_sync_r*}]
-set_false_path -from [get_registers {*boot_done*}]
+# P2i Lab (rstok, 2026-12-31): THE END OF A RESET IS A TIMED SIGNAL. cpu_reset_n, reset_sync_r and boot_done were cut from the timing analysis here, so the
+# router could give them any way at all, up to two and a half periods: a register that the reset clears could keep a wrong value when its write enable fell
+# a clock behind its clear (DR7 took FFFFEFFFh that way in a build of the Fast core).
 
 # The segmentation adder (seg_linear) reaches the early-read accept
 # (early_rd_present) only through the mem_linear_addr mux's complex/microcode

@@ -103,9 +103,9 @@ module emu
 );
 
 `ifdef P2I_CLK100
-// P2i Lab: the clock of the Fast core, 110 MHz (the macro keeps the name of 2026-12-17, when it was 100 MHz).
+// P2i Lab: the clock of the Fast core, 105 MHz (the macro keeps the name of 2026-12-17, when it was 100 MHz).
 // Every device takes its rate from this number; the PLL (rtl/pll/pll_0002.v) follows the same macro.
-localparam CLOCK_RATE_HZ = 110_000_000;
+localparam CLOCK_RATE_HZ = 105_000_000;
 `else
 localparam CLOCK_RATE_HZ = 85_000_000;
 `endif
@@ -201,7 +201,13 @@ localparam CONF_STR = {
 	"h0P3O[92:89],SoundFont,0,1,2,3,4,5,6,7;",
 	"h0P3-;",
 	"h0P3R[84],Reset Hanging Notes;",
+`ifdef P2I_CORE_486
+	"-,z486dx2    66 MHz;",                                            // P2i Lab, 2027-01-01: which core this is (the MiSTer knows it only as Z486)
+`elsif P2I_CORE_FAST
+	"-,z586    105 MHz;",
+`else
 	"-;",
+`endif
 	"R0,Reset and apply HDD;",
 	"I,",
 	"MT32-pi: SoundFont #0,",
