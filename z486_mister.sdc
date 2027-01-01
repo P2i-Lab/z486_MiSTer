@@ -14,11 +14,6 @@ derive_clock_uncertainty
 set_false_path -through [get_nets {*seg_unit|Add0*}] \
                -through [get_nets {*early_rd_present*}]
 
-# P2i Lab: the fitter alone aims at 13.5 ns for the CPU's clock, a period that its paths can reach; the timing report (quartus_sta) takes the real clock
-if {[info exists ::TimeQuestInfo(nameofexecutable)] && $::TimeQuestInfo(nameofexecutable) eq "quartus_fit"} {
-    set_max_delay -from [get_clocks {emu|pll|pll_inst|altera_pll_i|general[0].gpll~PLL_OUTPUT_COUNTER|divclk}] -to [get_clocks {emu|pll|pll_inst|altera_pll_i|general[0].gpll~PLL_OUTPUT_COUNTER|divclk}] 13.500
-}
-
 # P2i Lab (ramheld, 2026-12-23): the installed RAM's size and the SDRAM module's size stand still from one full reset of the machine to the next
 # (system.sv; Main sends the module's size before it lets the first reset go).
 set_false_path -from [get_registers {*ram_size_held*}]
