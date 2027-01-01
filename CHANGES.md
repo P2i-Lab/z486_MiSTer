@@ -1,17 +1,37 @@
 # What P2i Lab changed in z486_MiSTer
 
-This page covers the branch `p2i`: 47 commits, not counting those of these texts, from November 22 to December 25, 2026, on top of nand2mario's z486_MiSTer as it was in release `20261025` (commit `c1b99f3`), plus one commit for each version that we publish. It is about the PC around the processor. The processor has [its own list](https://github.com/P2i-Lab/z486/blob/p2i/CHANGES.md), and the results are in [RESULTS.md](RESULTS.md).
+This page covers the branch `p2i`: 52 commits, not counting those of these texts, from November 22, 2026 to January 1, 2027, on top of nand2mario's z486_MiSTer as it was in release `20261025` (commit `c1b99f3`), plus one commit for each version that we publish. It is about the PC around the processor. The processor has [its own list](https://github.com/P2i-Lab/z486/blob/p2i/CHANGES.md), and the results are in [RESULTS.md](RESULTS.md).
 
 Thirteen of these commits are the work of others, included under their own names: ten by janisc, one each by vanfanel, nand2mario and James Gill.
 
 ## Two cores
 
-- **The 486 core and the Fast core** come from the same sources (`P2I_CORE_486`, `P2I_CORE_FAST`). To save room on the chip, each one leaves out what only the other needs: [`dd98005`](https://github.com/P2i-Lab/z486_MiSTer/commit/dd9800582cdae679a6897c072c35a32187c0631a).
-- **486 core:** the menu line "Turbo" chooses between a 486DX2-66 (On) and a 486DX-33 (Off). It comes from the "CPU Timing" setting of our first versions: [`453efc0`](https://github.com/P2i-Lab/z486_MiSTer/commit/453efc08bb1769884e939017b74fd5c9d0ceb23c).
-- **Fast core:** the menu line "CPU Speed" is z486's own, and slows the processor down for old games.
-- **Saved settings:** our cores share their settings file with nand2mario's z486. They now read it as that core and ao486 do: [`9b7e52b`](https://github.com/P2i-Lab/z486_MiSTer/commit/9b7e52b89a57eb721757b8c5989bbdeadc2dfd4a), [`d68e52e`](https://github.com/P2i-Lab/z486_MiSTer/commit/d68e52ee6c2d6284d3c9b7040ea4436078ff02d2). Six settings saved with an older version of ours have to be chosen again once: 16/24bit mode, 16bit format, Border, FM mode, CPU Speed and Turbo.
+- **The 486 core and the Fast core** come from the same sources (`P2I_CORE_486`, `P2I_CORE_FAST`). To save room on the chip, each one leaves out what only the other needs: [`dd98005`](https://github.com/P2i-Lab/z486_MiSTer/commit/dd9800582cdae679a6897c072c35a32187c0631a). The files are called z486dx2 and, since January 2027, z586; before that, the Fast core was z486fast.
+- **z486dx2:** the menu line "Turbo" chooses between a 486DX2-66 (On) and a 486DX-33 (Off). It comes from the "CPU Timing" setting of our first versions: [`453efc0`](https://github.com/P2i-Lab/z486_MiSTer/commit/453efc08bb1769884e939017b74fd5c9d0ceb23c).
+- **z586:** the menu line "CPU Speed" is z486's own, and slows the processor down for old games.
+- **The menu says which core is running**, and at what clock: [`36b51fe`](https://github.com/P2i-Lab/z486_MiSTer/commit/36b51fe7ec3e51bbe16fc46410b26103ce3b60d1), [`f86d7c9`](https://github.com/P2i-Lab/z486_MiSTer/commit/f86d7c9bb4df62cf34763cb2ad7c97fca5d6b39c).
+- **Saved settings:** our cores share their settings file with nand2mario's z486. They now read it as that core and ao486 do: [`9b7e52b`](https://github.com/P2i-Lab/z486_MiSTer/commit/9b7e52b89a57eb721757b8c5989bbdeadc2dfd4a), [`d68e52e`](https://github.com/P2i-Lab/z486_MiSTer/commit/d68e52ee6c2d6284d3c9b7040ea4436078ff02d2). Six settings saved with a version of ours older than December 18 have to be chosen again once: 16/24bit mode, 16bit format, Border, FM mode, CPU Speed and Turbo.
 - **Caches:** 16 KB of instructions and 16 KB of data in the Fast core, 8 KB each in the 486 core: [`1215156`](https://github.com/P2i-Lab/z486_MiSTer/commit/1215156443ad3be43de55501cdd2ad2a87d35ffb).
-- **Left out of both, to make room:** z486's debug stream, the HDMI picture filters (triple buffering stays: [`dd98005`](https://github.com/P2i-Lab/z486_MiSTer/commit/dd9800582cdae679a6897c072c35a32187c0631a)), the MiSTer's ALSA sound input (so MidiLink's software synthesizers are silent) and the low-latency video mode (`vsync_adjust=2` behaves as 1).
+- **Left out of both, to make room:** z486's debug stream, the MiSTer's ALSA sound input (so MidiLink's software synthesizers are silent) and the low-latency video mode (`vsync_adjust=2` behaves as 1).
+- **The HDMI picture filters**, left out from December 4 to 26, are back: [`36b51fe`](https://github.com/P2i-Lab/z486_MiSTer/commit/36b51fe7ec3e51bbe16fc46410b26103ce3b60d1), [`f86d7c9`](https://github.com/P2i-Lab/z486_MiSTer/commit/f86d7c9bb4df62cf34763cb2ad7c97fca5d6b39c).
+
+## Interrupts
+
+**An interrupt could be lost.** The processor takes the number of an interrupt one clock before the interrupt controllers see its acknowledge. When a more urgent request came in that very clock, the controllers took the new one for served, and the processor ran the older one. A byte of the mouse or the keyboard then stayed in its place for ever, and both were dead. Windows 95 with its own disk driver met this within a day. What counts as served is now what was shown to the processor: [`44eef64`](https://github.com/P2i-Lab/z486_MiSTer/commit/44eef643a141cee08febed4e250df055e56f2e2a).
+
+- On our MiSTer, a few minutes of our test lost 120 interrupts out of 1.39 million with z486fast29. Half an hour with the z586: none out of 38 million.
+- [`tests/tb_irq_ack.sv`](tests/tb_irq_ack.sv) shows it in simulation: the former controllers fail after 327 acknowledges, the new ones pass 127,610.
+
+## Floppy drive
+
+Writing a floppy in Windows could take more than an hour, and leave the drive stuck. Four faults of the floppy controller: [`03fc5b9`](https://github.com/P2i-Lab/z486_MiSTer/commit/03fc5b91a001e667296122afb70b8a37c6df6425).
+
+- A format waited for more bytes than the command needs, for ever when Windows' own driver sent it.
+- After a reset in the middle of a transfer, the controller was deaf until the whole PC was reset.
+- Every sector was a request of its own to the MiSTer, and each one waited for the SD card. Up to eight now go together.
+- The time of a step was calculated the wrong way round, and a seek that moves nothing took a whole step.
+
+On our MiSTer, Windows 98 now writes its startup floppy quickly.
 
 ## A serial port, for the Internet
 
@@ -36,6 +56,7 @@ The SDRAM controller ([`src/memory/sdram.v`](src/memory/sdram.v)) was rewritten 
 - **Fast core:** the first read command leaves in the clock that takes the request, a double word is answered as soon as its second half arrives, and the banks are spread with bits of the row number. Quake gains 1.05 % and 0.40 %: [`093828d`](https://github.com/P2i-Lab/z486_MiSTer/commit/093828d2369bf90ffd0e032198075db34bb9b899).
 - **Fast core:** a cache line comes in the order of a 486, starting with the double word that the processor waits for: [`cfaf7b5`](https://github.com/P2i-Lab/z486_MiSTer/commit/cfaf7b5853c366d01bac0cb820da5e28c57a549a).
 - **Above 100 MHz**, the module works with a CAS latency of 3 clocks instead of 2.
+- **The module's clock has left a bad point.** It stood half a period behind the core's. On our MiSTer, z486fast29 read or wrote wrong words there: 620 in 370 million, in a test made to provoke it. The same core with its memory clock a little earlier made none in 372 million. The clock now stands 3,869 ps behind the core's at 105 MHz, and 6,617 ps at 85 MHz: [`585767d`](https://github.com/P2i-Lab/z486_MiSTer/commit/585767d1666d44edca759321cb274ac78e44b9be).
 - **Pin registers** stay in the chip's I/O cells. Our first version with open rows showed a black screen on the board because some had moved: [`7030eec`](https://github.com/P2i-Lab/z486_MiSTer/commit/7030eec5f9c3e45b6a32252cb2c54d49444209ca).
 
 Clocks per request, in simulation, with the controller against a strict model of the SDRAM chips ([`0d7dd5c`](https://github.com/P2i-Lab/z486_MiSTer/commit/0d7dd5c2fb78faf45336c929d01ae048cd163146)):
@@ -55,6 +76,8 @@ The last line is the price: a row that is open must be closed first. With random
 ## Video
 
 - **Fast core, VGA memory:** writes are posted by the processor, and a byte goes in every clock instead of every other clock. A double word in planar mode takes 5 clocks instead of 9: [`9bb12db`](https://github.com/P2i-Lab/z486_MiSTer/commit/9bb12db9068a32dcee9be4fef41c169f5b8fd812).
+- **z586:** a write to the video memory goes to the card in one clock instead of three, when nothing waits for it: [`52db5ef`](https://github.com/P2i-Lab/z486_MiSTer/commit/52db5eff2283beeae14350be3be482f9e08de2fe).
+- **SVGA modes whose pixels are not chained by four:** a word or a double word only wrote one of its bytes, and gave one byte in every place when it was read. Windows' Tseng driver uses such writes: [`0810d11`](https://github.com/P2i-Lab/z486_MiSTer/commit/0810d11eaeb5b49f20075900f3e9534350d11b27). The fault was in z486 `20261025` too.
 - **HDMI and analog output:** registers added where the paths were too long for the 148.5 MHz video clock. The picture does not change: [`44eecf3`](https://github.com/P2i-Lab/z486_MiSTer/commit/44eecf31dc5984bcf3fe272cdf3076e342c0fa15), [`52391e0`](https://github.com/P2i-Lab/z486_MiSTer/commit/52391e063ce66a3b1b147ac0db64b26d84d6fb25), [`a0bbf75`](https://github.com/P2i-Lab/z486_MiSTer/commit/a0bbf7575dd1e5b4192cfc17ed31b35b841446b9).
 
 Four corrections by janisc, with programs that show them ([`81389e1`](https://github.com/P2i-Lab/z486_MiSTer/commit/81389e19c8c94a80ac05071b8fdc477eb1fa9602), [`c714a64`](https://github.com/P2i-Lab/z486_MiSTer/commit/c714a64f114745f7862a8bcb01159fbcf4b2354d), [`320287b`](https://github.com/P2i-Lab/z486_MiSTer/commit/320287be1656c7df5a1e9ae0540508e2e3da4c72), [`bb91004`](https://github.com/P2i-Lab/z486_MiSTer/commit/bb910049433d51e3faf32d69ceb103a6e9e49796)):
@@ -74,11 +97,15 @@ Four corrections by janisc, with programs that show them ([`81389e1`](https://gi
 
 - The BIOS image is the one of nand2mario's release `20261211`, with an answer for Windows NT 4, which asks for a PCI BIOS: [`d0f592e`](https://github.com/P2i-Lab/z486_MiSTer/commit/d0f592ec77bf38c28f7c13d993fb9c562a11891e), by nand2mario, and [`9b7e52b`](https://github.com/P2i-Lab/z486_MiSTer/commit/9b7e52b89a57eb721757b8c5989bbdeadc2dfd4a). The `boot0.rom` of before still works.
 - **The BIOS waits longer for the disk:** about half a minute, where it gave up after less than a second. A message of the MiSTer's menu, such as the one that comes when a CD is unmounted, can stop the PC's disks for a second. Programs that read the disk through the BIOS then got an error; among them is Windows 95, when it runs its disks in MS-DOS compatibility mode. The new `boot0.rom` differs from the one before in two bytes, and our MiSTer has passed this test with it: [`024c9a7`](https://github.com/P2i-Lab/z486_MiSTer/commit/024c9a72b36d7f0ad4d8b479faa9b5cbe647d168). We have proposed the same change to nand2mario ([pull request 147](https://github.com/nand2mario/z486_MiSTer/pull/147)), and one that removes the stop itself to the MiSTer project ([pull request 1494](https://github.com/MiSTer-devel/Main_MiSTer/pull/1494)).
+- **A BIOS with start screens**, in the style of the early 1990s, is on [our page](https://p2i-lab.com/486/#bios) with its sources. It is not in this repository. SpeedSys, which freezes with the usual `boot0.rom`, starts with it.
 - There is one copy of the BIOS instead of two. The second one lay in the memory that programs may use: when a program had written over it, a reset of the processor alone ran whatever stood there: [`d8535dd`](https://github.com/P2i-Lab/z486_MiSTer/commit/d8535ddc2b1c7f0cb5971692287dd721b4017a5b).
 - "RAM Size" in the menu now takes effect at a reset ([`d8535dd`](https://github.com/P2i-Lab/z486_MiSTer/commit/d8535ddc2b1c7f0cb5971692287dd721b4017a5b)), and the processor knows how much memory is installed ([`4fa4da0`](https://github.com/P2i-Lab/z486_MiSTer/commit/4fa4da02075a46271a3f1ea840ed65b85ab8edc1)).
 
 ## A faster clock
 
+- **The Fast core went from 85 to 110 MHz in December. The z586 runs at 105 MHz**: [`585767d`](https://github.com/P2i-Lab/z486_MiSTer/commit/585767d1666d44edca759321cb274ac78e44b9be). With its processor, our MiSTer makes mistakes at 110 MHz, and none at 105: we tried both clocks with one and the same file.
+- **The end of a reset is a timed signal now.** It was left out of the timing analysis, so Quartus could give it ways of two and a half periods, and a register that the reset clears could keep a wrong value: [`585767d`](https://github.com/P2i-Lab/z486_MiSTer/commit/585767d1666d44edca759321cb274ac78e44b9be).
+- **Less logic** in the PC's parts of the z586, some 1,500 logic blocks, with the same behaviour: [`52db5ef`](https://github.com/P2i-Lab/z486_MiSTer/commit/52db5eff2283beeae14350be3be482f9e08de2fe).
 - **Profiles for 90, 95, 100, 105 and 110 MHz** in `build_profile.py`, for the Fast core: [`db82645`](https://github.com/P2i-Lab/z486_MiSTer/commit/db826455125866af369938b7f2c84155cf0b1d5b), [`b1c28d9`](https://github.com/P2i-Lab/z486_MiSTer/commit/b1c28d96143101864a2817a6149025a203d57eb8), [`656e381`](https://github.com/P2i-Lab/z486_MiSTer/commit/656e381d3ac002e43d586f47c000dd2b776d1434), [`cfaf7b5`](https://github.com/P2i-Lab/z486_MiSTer/commit/cfaf7b5853c366d01bac0cb820da5e28c57a549a), [`7b4907c`](https://github.com/P2i-Lab/z486_MiSTer/commit/7b4907cd5a513df5513900954c84783426cb767c). Every device of the PC takes its rate from the same constant, so timers, sound and serial port stay right.
 - **Shorter paths** between the processor, its caches and the SDRAM pins, with the same timing at the pins: [`e36b96e`](https://github.com/P2i-Lab/z486_MiSTer/commit/e36b96ee9d5595b9d372be60890e4e0e9def6d75), [`52391e0`](https://github.com/P2i-Lab/z486_MiSTer/commit/52391e063ce66a3b1b147ac0db64b26d84d6fb25), [`1f76aba`](https://github.com/P2i-Lab/z486_MiSTer/commit/1f76aba88dca3630d2aa907a039b4ce6aa324d4e).
 - **Shorter paths** also for the answers to the processor ([`cfaf7b5`](https://github.com/P2i-Lab/z486_MiSTer/commit/cfaf7b5853c366d01bac0cb820da5e28c57a549a)) and for the writes to the floppy controller ([`6767dca`](https://github.com/P2i-Lab/z486_MiSTer/commit/6767dca80d5fe9907a1412a81d68dcea95df745c)). No program can see the difference.
@@ -214,6 +241,17 @@ It should also work with the official z486 and ao486 cores, since nothing change
 
 - [`024c9a7`](https://github.com/P2i-Lab/z486_MiSTer/commit/024c9a72b36d7f0ad4d8b479faa9b5cbe647d168) BIOS: boot0.rom waits for the disk for half a minute
 
+**December 29**
+
+- [`0810d11`](https://github.com/P2i-Lab/z486_MiSTer/commit/0810d11eaeb5b49f20075900f3e9534350d11b27) SVGA modes without chain-4: a word or a double word is all its bytes
+
+**January 1**
+
+- [`44eef64`](https://github.com/P2i-Lab/z486_MiSTer/commit/44eef643a141cee08febed4e250df055e56f2e2a) An interrupt is never lost any more at the acknowledge
+- [`03fc5b9`](https://github.com/P2i-Lab/z486_MiSTer/commit/03fc5b91a001e667296122afb70b8a37c6df6425) Floppy controller: Windows formats and writes at a real drive's speed
+- [`585767d`](https://github.com/P2i-Lab/z486_MiSTer/commit/585767d1666d44edca759321cb274ac78e44b9be) The SDRAM's clock leaves a bad point; the end of a reset is a timed signal
+- [`52db5ef`](https://github.com/P2i-Lab/z486_MiSTer/commit/52db5eff2283beeae14350be3be482f9e08de2fe) z586: posted video writes go to the card one a clock; less space
+
 The versions:
 
 - z486fast23, December 18: [`9da0fe2`](https://github.com/P2i-Lab/z486_MiSTer/commit/9da0fe29eab2c710a0d7a59c506afba605058811) (tag `z486fast23-20261218`)
@@ -222,3 +260,5 @@ The versions:
 - z486dx2p, December 25: [`420e1ae`](https://github.com/P2i-Lab/z486_MiSTer/commit/420e1ae2880f39281d06c7fc0e23f9f2cbf3fee0) (tag `z486dx2p-20261225`)
 - z486fast29, December 26: [`c42db5a`](https://github.com/P2i-Lab/z486_MiSTer/commit/c42db5af9f179c50fae600ba33b87251c69ab650) (tag `z486fast29-20261226`)
 - z486dx2q, December 26: [`42252a6`](https://github.com/P2i-Lab/z486_MiSTer/commit/42252a6da763860bc84342512002a4e5088c238e) (tag `z486dx2q-20261226`)
+- z486dx2, January 1: [`36b51fe`](https://github.com/P2i-Lab/z486_MiSTer/commit/36b51fe7ec3e51bbe16fc46410b26103ce3b60d1) (tag `z486dx2-20270101`)
+- z586, January 2: [`f86d7c9`](https://github.com/P2i-Lab/z486_MiSTer/commit/f86d7c9bb4df62cf34763cb2ad7c97fca5d6b39c) (tag `z586-20270102`)
