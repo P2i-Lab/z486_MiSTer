@@ -89,9 +89,30 @@ always @(posedge clk) clk_rate <= clock_rate;
 
 //------------------------------------------------------------------------------ media management
 
-assign mgmt_readdata = (!mgmt_address) ? {selected_drive[0], sd_sector[14:0]} : (&mgmt_address) ? fifo_readdata : 16'd1;
-assign request = (state == S_SD_READ_WAIT_FOR_DATA || state == S_SD_WRITE_WAIT_FOR_EMPTY_FIFO || state == S_SD_FORMAT_WAIT_FOR_FILL) ?
-					{cmd_write_normal_in_progress | cmd_format_in_progress, cmd_read_normal_in_progress} : 2'b00;
+// P2i Lab (fdrun, 2026-12-31): RUNS OF SECTORS. The ARM waits for the SD card at every write it does, whatever its size (4 to more than 100 ms), and did
+// one for each sector: a track of 18 sectors took up to two seconds, longer than Windows waits for a command (1.7 s). The ARM's program takes
+// up to 16 sectors in one request (address 1 = their number), so a write now collects the sectors that follow each other in the 4 KB buffer, and a
+// format counts them, and hand them over together: when 8 are there, when the next one does not follow, and at the command's end.
+// (fdrst, 2026-12-31): A SOFTWARE RESET ENDS IN THE IDLE STATE. Until now it cleared the command but not the state: a reset during a transfer (Windows does it
+// when a command takes too long) left the controller waiting for ever, deaf to every command until the whole PC was reset. Now it hands over the sectors
+// that are complete, waits until the ARM is done with the buffer, and only then raises the reset's interrupt.
+assign mgmt_readdata = (!mgmt_address) ? {run_drive, sd_sector[14:0]} : (&mgmt_address) ? fifo_readdata : {12'd0, run | {3'd0, run == 4'd0}};
+assign request = {state == S_SD_WRITE_WAIT_FOR_EMPTY_FIFO || state == S_SD_FORMAT_WAIT_FOR_FILL, state == S_SD_READ_WAIT_FOR_DATA};
+
+reg op_write, op_format;                  // the transfer the state machine works on (a software reset does not clear it)
+always @(posedge clk) begin
+	if(~rst_n)                          {op_write, op_format} <= 2'b00;
+	else if(cmd_read_write_ok_at_start) {op_write, op_format} <= {cmd_write_normal_start, 1'b0};
+	else if(cmd_format_ok_at_start)     {op_write, op_format} <= 2'b01;
+end
+
+reg abort;                                // a software reset came: to the idle state
+always @(posedge clk) begin
+	if(~rst_n)               abort <= 1'b0;
+	else if(sw_reset)        abort <= 1'b1;
+	else if(state == S_IDLE) abort <= 1'b0;
+end
+wire abort_now = sw_reset | abort;
 
 reg media_present[2];
 always @(posedge clk) if(mgmt_write && mgmt_address == 4'd0) media_present[mgmt_fddn] <= mgmt_writedata[0];
@@ -188,7 +209,8 @@ end
 
 reg datareg_ready;
 always @(posedge clk) begin
-	if(~rst_n | sw_reset)                                                       datareg_ready <= 1'b1;
+	if(~rst_n)                                                                  datareg_ready <= 1'b1;
+	else if(abort_now)                                                          datareg_ready <= state == S_IDLE;                 // (fdrst)
 
 	else if(cmd_read_write_ok_at_start)                                         datareg_ready <= 1'b0;
 	else if(cmd_read_id_ok_at_start)                                            datareg_ready <= 1'b0;
@@ -208,7 +230,7 @@ end
 
 reg execute_ndma;
 always @(posedge clk) begin
-	if(~rst_n)                                  execute_ndma <= 1'b0;
+	if(~rst_n | sw_reset)                       execute_ndma <= 1'b0;                                                         // (fdrst)
 	else if(cmd_read_write_ok_at_start && ndma) execute_ndma <= 1'b1;
 	else if(cmd_format_ok_at_start && ndma)     execute_ndma <= 1'b1;
 	else if(enter_result_phase)                 execute_ndma <= 1'b0;
@@ -311,7 +333,7 @@ end
 
 reg [3:0] command_left;
 always @(posedge clk) begin
-	if(~rst_n)                                 command_left <= 4'd0;
+	if(~rst_n | sw_reset)                      command_left <= 4'd0;                                                          // (fdrst)
 	else if(command_first && command_at_first) command_left <= command_at_first;
 	else if(command_next)                      command_left <= command_left - 4'd1;
 end
@@ -368,21 +390,25 @@ wire cmd_format_in_progress       = pending_command[4:0] == 5'h0D;
 wire cmd_recalibrate_in_progress  = pending_command[4:0] == 5'h07;
 wire cmd_read_id_in_progress      = pending_command[4:0] == 5'h0A;
 
+// (fdrun) the end of a transfer, once the ARM has all its sectors
+wire check_end        = state == S_CHECK_TC && (cmd_read_write_finish || cmd_format_finish) && !run && ~abort_now;
+wire format_input_end = state == S_WAIT_FOR_FORMAT_INPUT && cmd_format_in_input_finish && !run && ~abort_now;
+
 wire enter_result_phase =
 	cmd_invalid_start || cmd_sense_interrupt_status_start || cmd_dump_registers_start || cmd_version_start || cmd_unlock_start || cmd_lock_start ||
 	(cmd_read_write_start && (cmd_read_write_incorrect_head_at_start || cmd_read_write_incorrect_sector_at_start || cmd_write_and_writeprotected_at_start)) ||
-	(state == S_CHECK_TC && (cmd_read_write_finish || cmd_format_finish)) ||
+	check_end ||
 	(cmd_format_track_start && cmd_format_writeprotected_at_start) ||
-	(state == S_WAIT_FOR_FORMAT_INPUT && cmd_format_in_input_finish) ||
+	format_input_end ||
 	cmd_get_status_start ||
 	cmd_read_id_finished;
 
 wire raise_interrupt = dma_irq_enable && (
 	(cmd_read_write_start && (cmd_read_write_incorrect_head_at_start || cmd_read_write_incorrect_sector_at_start)) ||
 	(cmd_write_normal_start && cmd_write_and_writeprotected_at_start) ||
-	(state == S_CHECK_TC && (cmd_read_write_finish || cmd_format_finish)) ||
+	check_end ||
 	(cmd_format_track_start && cmd_format_writeprotected_at_start) ||
-	(state == S_WAIT_FOR_FORMAT_INPUT && cmd_format_in_input_finish) ||
+	format_input_end ||
 	delay_last_cycle ||
 	cmd_read_id_finished
 );
@@ -468,10 +494,14 @@ end
 always @(posedge clk) begin
 	reg old_enable;
 
+	reg rst_irq;                                                                                                              // (fdrst)
 	old_enable <= enable;
+	if(~rst_n | sw_reset)                                rst_irq <= 1'b0;
+	else if(~old_enable & enable)                        rst_irq <= 1'b1;
+	else if(state == S_IDLE & ~abort)                    rst_irq <= 1'b0;
 
 	if(~rst_n | sw_reset)                                irq <= 1'b0;
-	else if(~old_enable & enable)                        irq <= 1'b1;
+	else if(rst_irq & state == S_IDLE & ~abort)          irq <= 1'b1;
 	else if(ndma_write | ndma_read)                      irq <= 1'b0;
 	else if(ndma_irq | raise_interrupt)                  irq <= 1'b1;
 	else if(io_read && io_address == 3'd5 && ~ndma_read) irq <= 1'b0;
@@ -503,9 +533,13 @@ always @(posedge clk) pending_interrupt_last <= pending_interrupt;
 
 //------------------------------------------------------------------------------ cmd: recalibrate / seek
 
+// P2i Lab (fdstep, 2026-12-31): the step time. SPECIFY's SRT says how much SHORTER than 16 units a step is (1 ms at 500 kbit/s): SRT = 0Ah, what DOS and
+// Windows set, means 6 ms, not 11. And a seek that moves nothing ends at once (after about 0.1 ms) and not after one step.
+wire [3:0] step_srt  = ~specify_srt;
+wire       seek_none = cylinder[selected_drive[0]] == (cmd_seek_start ? iow_data : 8'd0);
 reg [7:0] delay_steps;
 always @(posedge clk) begin
-	if(~rst_n)                                        delay_steps <= 8'd0;
+	if(~rst_n | sw_reset)                             delay_steps <= 8'd0;                                                    // (fdrst)
 	else if(cmd_recalibrate_start)                    delay_steps <= (cylinder[selected_drive[0]] == 8'd0)? 8'd0 : cylinder[selected_drive[0]] - 8'd1;
 	else if(cmd_seek_start)                           delay_steps <= (cylinder[selected_drive[0]] == iow_data)? 8'd0 : (cylinder[selected_drive[0]] > iow_data)? cylinder[selected_drive[0]] - iow_data - 8'd1 : iow_data - cylinder[selected_drive[0]] - 8'd1; 
 	else if(!delay_rate && !delay_srt && delay_steps) delay_steps <= delay_steps - 8'd1;
@@ -513,11 +547,11 @@ end
 
 reg [3:0] delay_srt;
 always @(posedge clk) begin
-	if(~rst_n)                          delay_srt <= 4'd0;
-	else if(cmd_recalibrate_start)      delay_srt <= specify_srt;
-	else if(cmd_seek_start)             delay_srt <= specify_srt;
+	if(~rst_n | sw_reset)               delay_srt <= 4'd0;                                                                  // (fdrst)
+	else if(cmd_recalibrate_start)      delay_srt <= seek_none ? 4'd0 : step_srt;
+	else if(cmd_seek_start)             delay_srt <= seek_none ? 4'd0 : step_srt;
 	else if(!delay_rate && delay_srt)   delay_srt <= delay_srt - 4'd1;
-	else if(!delay_rate && delay_steps) delay_srt <= specify_srt;
+	else if(!delay_rate && delay_steps) delay_srt <= step_srt;
 end
 
 wire [27:0] delay_adder = (data_rate == 2'd0)? 28'd1000 : (data_rate == 2'd1)? 28'd600 : (data_rate == 2'd2)? 28'd500 : 28'd2000;
@@ -531,9 +565,9 @@ end
 
 reg [27:0] delay_rate;
 always @(posedge clk) begin
-	if(~rst_n)                        delay_rate <= 0;
-	else if(cmd_recalibrate_start)    delay_rate <= delay_adder;
-	else if(cmd_seek_start)           delay_rate <= delay_adder;
+	if(~rst_n | sw_reset)             delay_rate <= 0;                                                                       // (fdrst)
+	else if(cmd_recalibrate_start)    delay_rate <= seek_none ? clk_rate - 28'd8388608 : delay_adder;
+	else if(cmd_seek_start)           delay_rate <= seek_none ? clk_rate - 28'd8388608 : delay_adder;
 	else if(delay_rate >= clk_rate)   delay_rate <= 1;
 	else if(delay_rate == 1)          delay_rate <= 0;
 	else if(delay_rate)               delay_rate <= delay_rate + delay_adder_r;
@@ -612,14 +646,16 @@ reg [7:0] format_sector_count;
 always @(posedge clk) begin
 	if(~rst_n)                                                                  format_sector_count <= 8'd0;
 	else if(cmd_format_ok_at_start)                                             format_sector_count <= command[15:8];
-	else if(state == S_SD_FORMAT_WAIT_FOR_FILL && &format_counter && fifo_read) format_sector_count <= format_sector_count - 8'd1;
+	else if(state == S_RUN && op_format && ~run_break)                          format_sector_count <= format_sector_count - 8'd1;   // (fdrun)
 end
 
 wire cmd_format_in_input_finish = ~execute_ndma && dma_has_terminated;
 
+// P2i Lab (fdfmt, 2026-12-31): a format ends after the number of sectors the command names. With DMA it waited for the DMA's last byte: a program that
+// sets a larger count (Windows' own driver) waited for ever.
 wire cmd_format_finish = cmd_format_in_progress && (
 	cmd_format_in_input_finish ||
-	(execute_ndma && !format_sector_count)
+	!format_sector_count
 );
 
 //------------------------------------------------------------------------------ reply
@@ -632,8 +668,8 @@ always @(posedge clk) begin
 	else if(cmd_read_write_start   && cmd_read_write_incorrect_sector_at_start)  reply_left <= 4'd7;
 	else if(cmd_write_normal_start && cmd_write_and_writeprotected_at_start)     reply_left <= 4'd7;
 	else if(cmd_format_track_start && cmd_format_writeprotected_at_start)        reply_left <= 4'd7;
-	else if(state == S_CHECK_TC && (cmd_read_write_finish || cmd_format_finish)) reply_left <= 4'd7;
-	else if(state == S_WAIT_FOR_FORMAT_INPUT && cmd_format_in_input_finish)      reply_left <= 4'd7;
+	else if(check_end)                                                           reply_left <= 4'd7;
+	else if(format_input_end)                                                    reply_left <= 4'd7;
 	else if(cmd_read_id_finished)                                                reply_left <= 4'd7;
 	else if(cmd_get_status_start)                                                reply_left <= 4'd1;
 	else if(cmd_sense_interrupt_status_start)                                    reply_left <= 4'd2;
@@ -653,9 +689,9 @@ always @(posedge clk) begin
 	else if(cmd_read_write_start && cmd_read_write_incorrect_sector_at_start) reply <= { 24'd0, 8'd2, command[31:24],            7'b0,command[32],             command[47:40],              8'h00, 8'h04, (8'h40 | { 5'd0, command[32],              selected_drive }) };
 	else if(cmd_write_normal_start && cmd_write_and_writeprotected_at_start)  reply <= { 24'd0, 8'd2, command[31:24],            7'b0,command[32],             command[47:40],              8'h31, 8'h27, (8'h40 | { 5'd0, command[32],              selected_drive }) };
 	else if(cmd_format_track_start && cmd_format_writeprotected_at_start)     reply <= { 24'd0, 8'd2, sector[selected_drive[0]], 7'b0,command[26],             cylinder[selected_drive[0]], 8'h31, 8'h27, (8'h40 | { 5'd0, command[26],              selected_drive }) };
-	else if(state == S_CHECK_TC && cmd_read_write_finish)                     reply <= { 24'd0, 8'd2, sector[selected_drive[0]], 7'b0,head[selected_drive[0]], cylinder[selected_drive[0]], 8'h00, 8'h00, (8'h00 | { 5'd0, head[selected_drive[0]],  selected_drive }) };
-	else if(state == S_CHECK_TC && cmd_format_finish)                         reply <= { 24'd0, 8'd2, sector[selected_drive[0]], 7'b0,head[selected_drive[0]], cylinder[selected_drive[0]], 8'h00, 8'h00, (8'h00 | { 5'd0, head[selected_drive[0]],  selected_drive }) };
-	else if(state == S_WAIT_FOR_FORMAT_INPUT && cmd_format_in_input_finish)   reply <= { 24'd0, 8'd2, sector[selected_drive[0]], 7'b0,head[selected_drive[0]], cylinder[selected_drive[0]], 8'h00, 8'h00, (8'h40 | { 5'd0, head[selected_drive[0]],  selected_drive }) };
+	else if(check_end && cmd_read_write_finish)                               reply <= { 24'd0, 8'd2, sector[selected_drive[0]], 7'b0,head[selected_drive[0]], cylinder[selected_drive[0]], 8'h00, 8'h00, (8'h00 | { 5'd0, head[selected_drive[0]],  selected_drive }) };
+	else if(check_end && cmd_format_finish)                                   reply <= { 24'd0, 8'd2, sector[selected_drive[0]], 7'b0,head[selected_drive[0]], cylinder[selected_drive[0]], 8'h00, 8'h00, (8'h00 | { 5'd0, head[selected_drive[0]],  selected_drive }) };
+	else if(format_input_end)                                                 reply <= { 24'd0, 8'd2, sector[selected_drive[0]], 7'b0,head[selected_drive[0]], cylinder[selected_drive[0]], 8'h00, 8'h00, (8'h40 | { 5'd0, head[selected_drive[0]],  selected_drive }) };
 	else if(cmd_read_id_finished)                                             reply <= { 24'd0, 8'd2, sector[selected_drive[0]], 7'b0,head[selected_drive[0]], cylinder[selected_drive[0]], 8'h00, 8'h00, (8'h00 | { 5'd0, head[selected_drive[0]],  selected_drive }) };
 	else if(cmd_get_status_start)                                             reply <= { 72'd0, 1'b0, media_writeprotected[iow_data[0]], 1'b1, !cylinder[iow_data[0]], 1'b1, iow_data[2], 1'b0, iow_data[0] };
 	else if(cmd_sense_interrupt_status_start && reset_sensei)                 reply <= { 64'd0, cylinder[selected_drive[0]], 4'hC, 2'b00, reset_sensei_drive };
@@ -692,36 +728,78 @@ localparam [3:0] S_SD_WRITE_WAIT_FOR_EMPTY_FIFO = 11;
 localparam [3:0] S_WAIT_FOR_FORMAT_INPUT        = 12;
 localparam [3:0] S_SD_FORMAT_WAIT_FOR_FILL      = 13;
 
+localparam [3:0] S_RUN                          = 14;    // (fdrun) the next sector's place is known: does it follow the others?
+
+reg  [3:0] run;                                          // complete sectors of a write in the buffer, or sectors of a format, that the ARM has not taken yet
+reg        run_drive;                                    // their drive
+reg [15:0] run_next;                                     // the place behind them
+reg        run_end;                                      // they go because the command ends
+reg [12:0] run_left;                                     // bytes the ARM has still to take
+reg [15:0] pos;                                          // the next sector's place in the image
+wire       run_break = run != 4'd0 && (run[3] || pos != run_next);
+wire       run_taken = !run_left || (run_left == 13'd1 && fifo_read);
+wire [15:0] pos_next = (logical_sector >= media_sector_count[selected_drive[0]])? media_sector_count[selected_drive[0]] - 1'd1 : logical_sector;
+reg [15:0] sd_sector;                                    // the place of the first of them (a read: of the sector)
+always @(posedge clk) begin
+	if(state == S_PREPARE) pos <= pos_next;
+	run_next <= sd_sector + {12'd0, run};
+
+	if(state == S_IDLE)                                                                                          run <= 4'd0;
+	else if(state == S_RUN && op_format && ~run_break)                                                           run <= run + 4'd1;
+	else if(state == S_WAIT_FOR_FULL_WRITE_FIFO && fifo_full)                                                    run <= run + 4'd1;
+	else if((state == S_SD_WRITE_WAIT_FOR_EMPTY_FIFO || state == S_SD_FORMAT_WAIT_FOR_FILL) && run_taken)        run <= 4'd0;
+
+	if((state == S_RUN && !run) || (state == S_SD_CONTROL && ~op_write && ~op_format)) begin
+		sd_sector <= pos;
+		run_drive <= selected_drive[0];
+	end
+
+	if(state == S_CHECK_TC)     run_end <= 1'b1;
+	else if(state == S_RUN)     run_end <= 1'b0;
+
+	if(state == S_SD_CONTROL)   run_left <= {run, 9'd0};
+	else if(fifo_read)          run_left <= run_left - 13'd1;
+end
+
 reg [3:0] state;
 always @(posedge clk) begin
 	if(~rst_n)                                                                    state <= S_IDLE;
+
+	// (fdrst) a software reset: what the ARM works on is finished, complete sectors are handed over, the rest is dropped
+	else if(abort_now)
+		case(state)
+			S_IDLE:                                                               state <= S_IDLE;
+			S_SD_READ_WAIT_FOR_DATA:                                              if(fifo_full) state <= S_IDLE;
+			S_SD_WRITE_WAIT_FOR_EMPTY_FIFO, S_SD_FORMAT_WAIT_FOR_FILL:            if(run_taken) state <= S_IDLE;
+			S_SD_CONTROL:                                                         state <= !run ? S_IDLE : op_format ? S_SD_FORMAT_WAIT_FOR_FILL : S_SD_WRITE_WAIT_FOR_EMPTY_FIFO;
+			default:                                                              state <= !run ? S_IDLE : S_SD_CONTROL;
+		endcase
 
 	//start read/write
 	else if(state == S_IDLE && cmd_read_write_ok_at_start)                        state <= S_PREPARE_COUNT;
 
 	//read
-	else if(state == S_COUNT_LOGICAL && !mult_b && cmd_read_normal_in_progress)   state <= S_PREPARE;
+	else if(state == S_COUNT_LOGICAL && !mult_b)                                  state <= S_PREPARE;
 	//sd
-	else if(state == S_SD_CONTROL && cmd_read_normal_in_progress)                 state <= S_SD_READ_WAIT_FOR_DATA;
+	else if(state == S_SD_CONTROL && ~op_write && ~op_format)                     state <= S_SD_READ_WAIT_FOR_DATA;
 	else if(state == S_SD_READ_WAIT_FOR_DATA && fifo_full)                        state <= S_WAIT_FOR_EMPTY_READ_FIFO;
 	else if(state == S_WAIT_FOR_EMPTY_READ_FIFO && fifo_empty)                    state <= S_UPDATE_SECTOR;
 
 	//write
-	else if(state == S_COUNT_LOGICAL && !mult_b && cmd_write_normal_in_progress)  state <= S_WAIT_FOR_FULL_WRITE_FIFO;
-	else if(state == S_WAIT_FOR_FULL_WRITE_FIFO && fifo_full)                     state <= S_PREPARE;
+	else if(state == S_RUN && run_break)                                          state <= S_SD_CONTROL;                      // (fdrun)
+	else if(state == S_RUN)                                                       state <= op_format ? S_WAIT : S_WAIT_FOR_FULL_WRITE_FIFO;
+	else if(state == S_WAIT_FOR_FULL_WRITE_FIFO && fifo_full)                     state <= S_UPDATE_SECTOR;
 	//sd
-	else if(state == S_SD_CONTROL && cmd_write_normal_in_progress)                state <= S_SD_WRITE_WAIT_FOR_EMPTY_FIFO;
-	else if(state == S_SD_WRITE_WAIT_FOR_EMPTY_FIFO && fifo_empty)                state <= S_UPDATE_SECTOR;
+	else if(state == S_SD_CONTROL && op_write)                                    state <= S_SD_WRITE_WAIT_FOR_EMPTY_FIFO;
+	else if(state == S_SD_WRITE_WAIT_FOR_EMPTY_FIFO && run_taken)                 state <= run_end ? S_CHECK_TC : S_RUN;
 
 	//format
 	else if(state == S_IDLE && cmd_format_ok_at_start)                            state <= S_WAIT_FOR_FORMAT_INPUT;
-	else if(state == S_WAIT_FOR_FORMAT_INPUT && cmd_format_in_input_finish)       state <= S_IDLE;
+	else if(state == S_WAIT_FOR_FORMAT_INPUT && cmd_format_in_input_finish)       state <= !run ? S_IDLE : S_CHECK_TC;        // (fdrun)
 	else if(state == S_WAIT_FOR_FORMAT_INPUT && format_data_count == 3'd4)        state <= S_PREPARE_COUNT;
-	//count
-	else if(state == S_COUNT_LOGICAL && !mult_b && cmd_format_in_progress)        state <= S_PREPARE;
 	//sd
-	else if(state == S_SD_CONTROL && cmd_format_in_progress)                      state <= S_SD_FORMAT_WAIT_FOR_FILL;
-	else if(state == S_SD_FORMAT_WAIT_FOR_FILL && &format_counter && fifo_read)   state <= S_WAIT;
+	else if(state == S_SD_CONTROL)                                                state <= S_SD_FORMAT_WAIT_FOR_FILL;
+	else if(state == S_SD_FORMAT_WAIT_FOR_FILL && run_taken)                      state <= run_end ? S_CHECK_TC : S_RUN;
 
 	//read id
 	else if(state == S_IDLE && cmd_read_id_ok_at_start)                           state <= S_WAIT;
@@ -731,12 +809,12 @@ always @(posedge clk) begin
 	else if(state == S_PREPARE_COUNT)                                             state <= S_COUNT_LOGICAL;
 
 	//sd read/write
-	else if(state == S_PREPARE)                                                   state <= S_SD_CONTROL;
+	else if(state == S_PREPARE)                                                   state <= (op_write || op_format) ? S_RUN : S_SD_CONTROL;
 
 	//update read/write/format
 	else if(state == S_UPDATE_SECTOR)                                             state <= S_WAIT;
 	else if(state == S_WAIT && !command_wait_counter && ~cmd_read_id_in_progress) state <= S_CHECK_TC;
-	else if(state == S_CHECK_TC && (cmd_read_write_finish || cmd_format_finish))  state <= S_IDLE;
+	else if(state == S_CHECK_TC && (cmd_read_write_finish || cmd_format_finish))  state <= !run ? S_IDLE : S_SD_CONTROL;      // (fdrun)
 	else if(state == S_CHECK_TC && cmd_format_in_progress)                        state <= S_WAIT_FOR_FORMAT_INPUT;
 	else if(state == S_CHECK_TC)                                                  state <= S_PREPARE_COUNT;
 end
@@ -818,17 +896,7 @@ end
 
 //------------------------------------------------------------------------------ sd
 
-reg [8:0] format_counter;
-always @(posedge clk) begin
-	if(state == S_IDLE) format_counter <= 9'd0;
-	else if(fifo_read)  format_counter <= format_counter + 9'd1;
-end
-
-reg [15:0] sd_sector;
-always @(posedge clk) begin
-	if(~rst_n)                  sd_sector <= 16'd0;
-	else if(state == S_PREPARE) sd_sector <= (logical_sector >= media_sector_count[selected_drive[0]])? media_sector_count[selected_drive[0]] - 1'd1 : logical_sector;
-end
+// (fdrun) sd_sector and the count of the ARM's bytes stand with the runs
 
 //------------------------------------------------------------------------------ dma
 
@@ -849,15 +917,16 @@ end
 
 //------------------------------------------------------------------------------ fifo
 
-wire [9:0] fifo_count;
+wire [11:0] fifo_count;                                              // (fdrun) 8 sectors
+wire       fifo_all;
 wire       fifo_empty;
-wire       fifo_full = fifo_count[9];
+wire       fifo_full = {fifo_all, fifo_count[11:9]} != run;          // the sector being filled is complete
 wire [7:0] fifo_q;
 
 reg  [7:0] fifo_readdata;
 always @(posedge clk) begin
 	if(~rst_n)                      fifo_readdata <= 8'b0;
-	else if(cmd_format_in_progress) fifo_readdata <= format_filler_byte;
+	else if(op_format)              fifo_readdata <= format_filler_byte;
 	else                            fifo_readdata <= fifo_q;
 end
 
@@ -868,7 +937,7 @@ wire fifo_pc_rd   = (ndma_read || (~execute_ndma && dma_ack));
 
 simple_fifo #(
 	.width      (8),
-	.widthu     (10)
+	.widthu     (12)
 )
 fifo_to_floppy_inst (
 	.clk        (clk),
@@ -883,6 +952,7 @@ fifo_to_floppy_inst (
 	.q          (fifo_q),
 
 	.empty      (fifo_empty),
+	.full       (fifo_all),
 	.usedw      (fifo_count)
 );
 
